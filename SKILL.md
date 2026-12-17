@@ -1,6 +1,6 @@
 ---
 name: lpp-rebase-conflict
-description: Rebase a series of git format-patch files (NNNN-*.patch, usually a fix backported from master or a newer release) onto an older Liferay DXP release branch such as LPE-12345-7.4.13-u92, resolving every conflict so the patches apply cleanly with plain `git am`, matching the code a later release tag already ships for the same ticket, never deleting public API, never touching packageinfo or bnd.bnd versions, regenerating Service Builder output on the target branch, compiling every touched module with `blade gw :apps:<module>:deploy`, and rewriting the .patch files in place. Use when the user asks to fix the conflicts in .patch files, backport or port patches to an older update (u92, u102, ...), make a patch series apply to a hotfix branch, or compare such a backport with what a later update (for example 7.4.13-u125) did, or names a `fix-pack-fix-<id>` whose patches should be applied to the branch (that name is a tag on the `upstream` remote, not a local file), or reports a Rebase Conflict on patcher.liferay.com for a ticket and version (the fix to rebase is then looked up on patcher.liferay.com, which needs the user to be signed in there in Firefox).
+description: Rebase a series of git format-patch files (NNNN-*.patch, usually a fix backported from master or a newer release) onto an older Liferay DXP release branch such as LPE-12345-7.4.13-u92, resolving every conflict so the patches apply cleanly with plain `git am`, matching the code a later release tag already ships for the same ticket, never deleting public API, never touching packageinfo or bnd.bnd versions, regenerating Service Builder output on the target branch, compiling every touched module with `blade gw :apps:<module>:deploy`, and rewriting the .patch files in place. Use when the user asks to fix the conflicts in .patch files, backport or port patches to an older update (u92, u102, ...), make a patch series apply to a hotfix branch, or compare such a backport with what a later update (for example 7.4.13-u125) did, or names a `fix-pack-fix-<id>` whose patches should be applied to the branch (that name is a tag on the `upstream` remote, not a local file), or reports a Rebase Conflict on patcher.liferay.com for a ticket and version (the fix to rebase is then looked up on patcher.liferay.com, which needs the user to be signed in there in Firefox; the resolved commits are left on a new <TICKET>-<version> branch).
 ---
 
 # Rebase a Patch Series Onto an Older Release Branch
@@ -15,7 +15,7 @@ The worktree is checked out on a target branch (for example `LPE-17943-7.4.13-u9
 2. **Never update `packageinfo` or `bnd.bnd` versions**, even when new methods are added, and even when the later release tag bumped them. If a build step rewrites them (Service Builder, baseline), revert those files.
 3. **Backports touch no test files at all.** Drop every change under `src/test/` and `src/testIntegration/`, including changes the original series already makes, and port no tests from the later release tag or anywhere else. The simplest way is to apply the series with `git am -3 --exclude='*/src/test/*' --exclude='*/src/testIntegration/*'`; check afterwards with `git diff --name-only <base> HEAD | grep src/test`. If dropping a test change leaves an existing test out of step with the code (for example a unit test that still mocks the method the code no longer calls), say so in the report; do not fix the test.
 4. **Match the later release tag** (step 3) where the series and the tag differ in behaviour: the tag is what Liferay shipped and reviewed. Do not keep a behaviour the tag does not have just because an old patch carried it.
-5. **Never run `git am`, `cherry-pick` or `reset` on the user's branch.** Work on a temporary branch made from the base commit; delete every temporary branch at the end and leave the user's branch exactly where it was. Check `git log -1` and `git status` at the end.
+5. **Never run `git am`, `cherry-pick` or `reset` on the user's branch.** Work on a temporary branch made from the base commit; delete every temporary branch at the end and leave the user's branch exactly where it was. Check `git log -1` and `git status` at the end. The one exception: when `start_branch.sh` put the worktree on `<TICKET>-<version>` for this request (a patcher rebase conflict), step 7 fast-forwards that branch to the verified result, so the resolved commits stay on it.
 6. **Keep the file names of the series** unless a patch becomes empty, in which case drop it and renumber the rest (`git format-patch` does this; remove the old files first).
 
 ## Steps
@@ -160,9 +160,12 @@ diff <(ls <scratchpad>/new) <(ls <scratchpad>/orig)   # same names, unless one w
 cp <scratchpad>/new/*.patch .                         # remove the old files first if the numbering changed
 git switch <user's branch>
 "$SKILL_DIR/scripts/verify_patches.sh" <base> tmp-<ticket>-rebase^{tree} 00*.patch
+git merge --ff-only tmp-<ticket>-rebase                 # only on a branch start_branch.sh set up (Hard Rule 5)
 git branch -D tmp-<ticket>-rebase
 git status; git log -1
 ```
+
+When the user's branch is the `<TICKET>-<version>` branch that `start_branch.sh` set up in step 1, run the `git merge --ff-only` line once `verify_patches.sh` passes: the branch then holds the resolved commits on top of the release tag. If the fast-forward is refused (the branch already had commits of its own), leave the branch alone and ask the user. On any other branch, skip that line: the branch stays where it was and only the `.patch` files change.
 
 `verify_patches.sh` applies the series with plain `git am` on a throwaway branch, compares the resulting tree with the one you built, and puts everything back. `git apply --check` on each patch alone against the base is not a valid test: later patches depend on earlier ones.
 
@@ -174,7 +177,7 @@ Tell the user, per patch, what conflicted and how it was resolved. Then list sep
 - every Hard Rule that overrode the series or the tag (API kept, version bumps skipped, test changes dropped and not ported), and which existing tests may now be out of step with the code;
 - prerequisite-ticket changes folded in and those left out;
 - what was compiled (and what was not: JSPs, DXP modules if the profile could not be set up), and that no tests were run unless they were;
-- confirmation that the user's branch and working tree are unchanged.
+- confirmation that the user's branch and working tree are unchanged, or, for a `start_branch.sh` branch, that it now ends at the resolved commits (`git log --oneline <base>..HEAD`).
 
 ## Finding the Fix on Patcher
 
