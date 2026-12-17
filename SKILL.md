@@ -101,11 +101,13 @@ Then line the series up with the tag (Hard Rule 4), within Hard Rules 1–3:
 
 ### 4. Regenerate Service Builder output
 
+First pick the JDK (see "Picking the JDK" below); every `gradlew`, `ant` and `blade gw` command in this step and the next runs with it.
+
 Never carry generated code from the series into the target branch: the Service Builder templates differ between code lines (old license headers, reflection-based `_setServiceUtilService` versus `setService`). In the series, after the commits that change `service.xml` and the `*ServiceImpl` classes, replace the "Build Service" patch with a fresh run:
 
 ```bash
 cd modules/apps/<app>/<app>-service
-../../../../gradlew buildService --offline -q -x :apps:<app>:<app>-api:baseline
+JAVA_HOME=<jdk> PATH=<jdk>/bin:$PATH ../../../../gradlew buildService --offline -q -x :apps:<app>:<app>-api:baseline
 ```
 
 (Adjust the `../` count to reach the root `gradlew`. The `baseline` task needs the network; skip it.) Then:
@@ -135,8 +137,10 @@ Compile every module the series touches by deploying it. Construct one Gradle ta
 
 ```bash
 cd modules
-blade gw $("$SKILL_DIR/scripts/deploy_tasks.sh" <base> HEAD)
+JAVA_HOME=<jdk> PATH=<jdk>/bin:$PATH blade gw $("$SKILL_DIR/scripts/deploy_tasks.sh" <base> HEAD)
 ```
+
+`<jdk>` is the `JAVA_HOME` that `java_home.sh` printed (see "Picking the JDK"); prefix `ant setup-profile-dxp` with it too.
 
 Modules under `modules/dxp/apps/` (for example `portal-workflow-kaleo-forms-web`, `portal-workflow-kaleo-designer-web`) are `:dxp:apps:<module_path>:deploy`, and they exist in Gradle only under the DXP profile. When the series touches one, run `ant setup-profile-dxp` from the repository root once first (it writes `build.profile-dxp.properties`); without it Gradle says `Project 'dxp' not found`. `deploy_tasks.sh` already emits the `:dxp:apps:` form.
 
@@ -237,6 +241,22 @@ The script reads patcher.liferay.com's session cookies from Firefox (Windows Fir
 
 Only read from patcher.liferay.com, except for step 9, which submits the conflict fix's edit form once the user agrees to it. Never create, rebase or comment on a fix or build there. Name the conflict fix id and the source fix (id, project version, type) in the report, with the `SOURCE_URL`, `SOURCE_COMPARE` and `CONFLICT_URL` links.
 
+## Picking the JDK
+
+The branch compiles for the Java version in `ant.build.javac.source` (`build.${USER}.properties` overrides `build.properties`): `1.8` up to the 2024 quarterly releases and every 7.4.13 update, so JDK 8, and `17` from 2025.q1 on, so JDK 17. With any other JDK, `ant` stops at once on a 1.8 branch ("Please use Java 1.8."), and Gradle compiles anyway, against the wrong JDK's class library. Before the first build of a run (step 4 or 6), and again after switching branches, run from the repository root:
+
+```bash
+"$SKILL_DIR/scripts/java_home.sh"
+```
+
+It prints `REQUIRED <major> <file>` and, when it finds a matching JDK (the current `JAVA_HOME`, `javac` on the `PATH`, then `/opt/java`, `/usr/lib/jvm`, `/usr/java`, `~/dev/applications`, `~/.sdkman/candidates/java`, `~/.jdks`, `~/.gradle/jdks` and macOS's `JavaVirtualMachines`), `JAVA_HOME <path>`. Shell state does not carry between Bash tool calls, so put `JAVA_HOME=<path> PATH=<path>/bin:$PATH` in front of every `ant`, `gradlew` and `blade gw` command.
+
+When it exits with 1, there is no JDK of that version on the machine. Never build with another version. Ask the user (AskUserQuestion), naming the version and the JDKs it did find:
+
+- **Download Temurin <major>**: `"$SKILL_DIR/scripts/java_home.sh" --install <major>` downloads the latest Eclipse Temurin JDK of that version from api.adoptium.net (GitHub release files), checks its SHA-256, unpacks it into `~/.jdks` without root, and prints its `JAVA_HOME`. About 100 MB; ask every time.
+- **Install it themselves**: for example `! sudo apt install openjdk-8-jdk` (Debian or Ubuntu; `openjdk-17-jdk` for 17), `! sdk install java 8.0.<update>-tem` with SDKMAN!, or any vendor's tarball under `/opt/java` or `~/.jdks`; then run `java_home.sh` again.
+- **Skip compiling**: go on without step 6 (and without regenerating Service Builder output in step 4, if the series needs it, so stop there instead), and say in the report that nothing was compiled and why.
+
 ## Resolving Conflicts
 
 - **A patch adds a file the target branch already has (add/add).** The patch was made where the file did not exist yet. Keep the target branch's file (its header, its annotations) and carry over only the semantic differences that the later tag also has. Drop differences the tag does not have.
@@ -251,6 +271,7 @@ Only read from patcher.liferay.com, except for step 9, which submits the conflic
 
 - `scripts/deploy_tasks.sh <base> [<head>]`: prints the `:apps:<module_path>:deploy` tasks for every non-test module touched in the range, for `blade gw`.
 - `scripts/setup_build.sh [<repo root>]`: sets `baseline.jar.report.level=off` in `build.${USER}.properties` and the current `.gradle/gradle.properties`. It also removes the `systemProp.repository.private.*` entries from `build-common.xml` (marked `skip-worktree`) and from `.gradle/gradle.properties`.
+- `scripts/java_home.sh [<repo root>]`: prints `REQUIRED <major> <file>` from `ant.build.javac.source` and `JAVA_HOME <path>` for a matching JDK on the machine; exits with 1 when there is none. With `--install <major>`, downloads Eclipse Temurin of that version into `~/.jdks` (SHA-256 checked) and prints its `JAVA_HOME`.
 - `scripts/patcher_fix.py <TICKET>[,<TICKET>...] [<project version>]`: lists a ticket's fixes on patcher.liferay.com with each Rebase fix's source, and prints `SOURCE fix-pack-fix-<id> <base tag> <conflict fix id>` for the Rebase Conflict fix on that version (after `SOURCE_URL`, `SOURCE_COMPARE` and `CONFLICT_URL` links to check by hand), or `NO_CONFLICT ...` when there is none. With `--submit [--dry-run] <conflict fix id> <branch> <git remote url>`, updates the conflict fix's Committish and Git Remote URL as its edit form does (`--dry-run` only prints the form). With `--wait <conflict fix id> [<interval> [<timeout>]]`, polls that fix until it is Complete (exit 0) or ends in Conflict, Failed or Rebase Conflict, or times out (exit 1). Exits with 2 when the user must sign in to patcher.liferay.com in Firefox.
 - `scripts/firefox_cookies.py`: reads a site's cookies from Firefox's `cookies.sqlite` and session store without writing to the profile (copied from `okr-cloud-health-index`); used by `patcher_fix.py`.
 - `scripts/start_branch.sh <TICKET> <release tag>`: creates (or switches to) the branch `<TICKET>-<release tag>` at that tag, fetching the tag from `upstream` if needed, and prints `BRANCH <branch> <tag> <tag commit>`. Never moves an existing branch. Exits with 2 on tracked changes and 3 when the existing branch does not contain the tag.
