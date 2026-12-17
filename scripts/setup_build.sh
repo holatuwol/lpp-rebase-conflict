@@ -1,0 +1,82 @@
+#!/usr/bin/env bash
+# Prepare a liferay-portal worktree for compiling a backport with `blade gw`.
+#
+# Usage: setup_build.sh [<repo root>]     (default: the current git worktree)
+#
+# - Ensures build.${USER}.properties at the repository root sets
+#   baseline.jar.report.level=off (adds or rewrites only that key; keeps any
+#   other lines). A backport adds API to old packages without version bumps,
+#   and the baseline report would otherwise flag them.
+# - Applies the same value to .gradle/gradle.properties when it exists, since
+#   that file is only regenerated from build properties by the next ant run.
+# - Removes the three <entry key="systemProp.repository.private.*"> lines from
+#   build-common.xml, so no ant run writes them into .gradle/gradle.properties
+#   again. After `ant setup-profile-dxp` they hold unresolved
+#   ${working.dir...} placeholders, and every Gradle build then fails with
+#   "Authentication scheme 'basic'(BasicAuthentication) is not supported by
+#   protocol 'file'". Removed because of LPD-2443; when a commit for
+#   LPD-2443 is already in the branch's history (HEAD), this step and the next
+#   do nothing. build-common.xml is tracked, so the script marks it
+#   skip-worktree: the edit stays out of git status, git diff and
+#   git commit -a, and so out of any patch. To undo:
+#     git update-index --no-skip-worktree build-common.xml
+#     git checkout build-common.xml
+# - Deletes those lines from the current .gradle/gradle.properties (a copy of
+#   the file is kept as .gradle/gradle.properties.bak).
+
+set -euo pipefail
+
+root="${1:-$(git rev-parse --show-toplevel)}"
+build_common_xml="$root/build-common.xml"
+user_properties="$root/build.${USER}.properties"
+gradle_properties="$root/.gradle/gradle.properties"
+
+set_key() {
+	local file="$1"
+	local key="$2"
+	local value="$3"
+
+	if [ -f "$file" ] && grep -q "^${key}=" "$file"; then
+		sed -i "s|^${key}=.*|${key}=${value}|" "$file"
+	else
+		if [ -s "$file" ] && [ -n "$(tail -c1 "$file")" ]; then
+			echo >> "$file"
+		fi
+
+		echo "${key}=${value}" >> "$file"
+	fi
+}
+
+set_key "$user_properties" baseline.jar.report.level off
+echo "build.${USER}.properties: baseline.jar.report.level=off"
+
+private_entry_pattern='<entry key="systemProp\.repository\.private\.\(password\|url\|username\)"'
+
+lpd_2443_commit="$(git -C "$root" log -1 --format='%h %s' -E --grep='(^|[^0-9])LPD-2443([^0-9]|$)' HEAD)"
+
+if [ -n "$lpd_2443_commit" ]; then
+	echo "LPD-2443 is in this branch's history ($lpd_2443_commit): leaving the systemProp.repository.private.* entries alone"
+elif [ -f "$build_common_xml" ]; then
+	if grep -q "$private_entry_pattern" "$build_common_xml"; then
+		git -C "$root" update-index --no-skip-worktree build-common.xml
+		sed -i "/$private_entry_pattern/d" "$build_common_xml"
+		echo "build-common.xml: removed the systemProp.repository.private.* entries"
+	fi
+
+	if ! git -C "$root" diff --quiet -- build-common.xml; then
+		git -C "$root" update-index --skip-worktree build-common.xml
+		echo "build-common.xml: marked skip-worktree (local change hidden from git)"
+	fi
+fi
+
+if [ -f "$gradle_properties" ]; then
+	set_key "$gradle_properties" baseline.jar.report.level off
+	echo ".gradle/gradle.properties: baseline.jar.report.level=off"
+
+	if [ -z "$lpd_2443_commit" ] &&
+	   grep -q '^systemProp\.repository\.private\.' "$gradle_properties"; then
+		cp "$gradle_properties" "$gradle_properties.bak"
+		sed -i '/^systemProp\.repository\.private\./d' "$gradle_properties"
+		echo ".gradle/gradle.properties: removed systemProp.repository.private.* (backup: .gradle/gradle.properties.bak)"
+	fi
+fi

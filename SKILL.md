@@ -1,0 +1,185 @@
+---
+name: lpp-rebase-conflict
+description: Rebase a series of git format-patch files (NNNN-*.patch, usually a fix backported from master or a newer release) onto an older Liferay DXP release branch such as LPE-12345-7.4.13-u92, resolving every conflict so the patches apply cleanly with plain `git am`, matching the code a later release tag already ships for the same ticket, never deleting public API, never touching packageinfo or bnd.bnd versions, regenerating Service Builder output on the target branch, compiling every touched module with `blade gw :apps:<module>:deploy`, and rewriting the .patch files in place. Use when the user asks to fix the conflicts in .patch files, backport or port patches to an older update (u92, u102, ...), make a patch series apply to a hotfix branch, or compare such a backport with what a later update (for example 7.4.13-u125) did, or names a `fix-pack-fix-<id>` whose patches should be applied to the branch (that name is a tag on the `upstream` remote, not a local file).
+---
+
+# Rebase a Patch Series Onto an Older Release Branch
+
+The worktree is checked out on a target branch (for example `LPE-17943-7.4.13-u92`) whose base is a release commit. Its root holds a numbered `git format-patch` series (`0001-TICKET-....patch` …), ignored by `.gitignore` (`/*.patch`). When the user names the series as `fix-pack-fix-<id>` instead, the series is not on disk yet: it comes from that tag on the `upstream` remote (step 1). The patches were made against another code line and conflict with this one. The job: resolve the conflicts on a throwaway branch, line the result up with what Liferay shipped later for the same ticket, compile it, and rewrite the `.patch` files so they apply cleanly to the target branch with plain `git am`.
+
+`SKILL_DIR` below is the folder that holds this file (`~/.claude/skills/lpp-rebase-conflict`).
+
+## Hard Rules (the user's decisions)
+
+1. **Never delete public API in an older version.** When a patch removes a public method (from an interface, a `*Util` class, a service), keep the method and add the new one beside it. Removing API is acceptable in master; it is not in a backport.
+2. **Never update `packageinfo` or `bnd.bnd` versions**, even when new methods are added, and even when the later release tag bumped them. If a build step rewrites them (Service Builder, baseline), revert those files.
+3. **Backports touch no test files at all.** Drop every change under `src/test/` and `src/testIntegration/`, including changes the original series already makes, and port no tests from the later release tag or anywhere else. The simplest way is to apply the series with `git am -3 --exclude='*/src/test/*' --exclude='*/src/testIntegration/*'`; check afterwards with `git diff --name-only <base> HEAD | grep src/test`. If dropping a test change leaves an existing test out of step with the code (for example a unit test that still mocks the method the code no longer calls), say so in the report; do not fix the test.
+4. **Match the later release tag** (step 3) where the series and the tag differ in behaviour: the tag is what Liferay shipped and reviewed. Do not keep a behaviour the tag does not have just because an old patch carried it.
+5. **Never run `git am`, `cherry-pick` or `reset` on the user's branch.** Work on a temporary branch made from the base commit; delete every temporary branch at the end and leave the user's branch exactly where it was. Check `git log -1` and `git status` at the end.
+6. **Keep the file names of the series** unless a patch becomes empty, in which case drop it and renumber the rest (`git format-patch` does this; remove the old files first).
+
+## Steps
+
+### 1. Take stock
+
+- `git status`, current branch, `git log -1` (the base commit: the release commit under the branch tip; usually the tip itself).
+- If the user named a `fix-pack-fix-<id>` (for example `fix-pack-fix-295968803`), that is the name of a tag on the `upstream` remote. Do not search the disk for it. Fetch only that tag:
+
+  ```bash
+  git fetch --no-tags upstream "refs/tags/fix-pack-fix-<id>:refs/tags/fix-pack-fix-<id>"
+  git log --oneline -n 30 fix-pack-fix-<id>
+  ```
+
+  The tag points at the fix commits stacked on top of the release commit of the code line they were made for. Find that release commit (the first commit down the log whose subject is a release commit, such as `7.4.13 Update NN Release Apps: ...` or `7.4.3.NN GANN Release ...`, or is reachable from a release tag: `git describe --tags --abbrev=0 --match '7.4.*' fix-pack-fix-<id>^`), and check with the user if it is not clear. Then write the series into the worktree root, where `/*.patch` is ignored, and carry on as if it had been there:
+
+  ```bash
+  git format-patch -q -o . <fix-pack-release-commit>..fix-pack-fix-<id>
+  ```
+
+  If `.patch` files are already in the root, compare them with the tag's commits before overwriting anything. Note the fix pack's release commit in the report.
+- `ls *.patch`; for each, its `Subject` and `diff --git` lines.
+- Back up the originals: `cp 00*.patch <scratchpad>/orig/`.
+- Note the ticket key from the subjects (`LPD-16334`).
+
+### 2. Apply on a temporary branch with 3-way merges
+
+```bash
+git switch -c tmp-<ticket>-rebase <base>
+git am -3 --exclude='*/src/test/*' --exclude='*/src/testIntegration/*' 00*.patch
+```
+
+`-3` matters: it uses the blob ids in the patches to rebuild the base and detects renames, so a patch against `portal-kernel/.../WorkflowDefinitionManager.java` lands on the class's new home (`modules/apps/portal-workflow/portal-workflow-api/.../manager/WorkflowDefinitionManager.java`). When rename detection fails for a file that moved (modify/delete conflict on the old path), `git rm` the resurrected old file and apply that hunk by hand to the new location.
+
+Resolve each stop, then `git add` and `GIT_EDITOR=true git am --continue`. Resolution patterns are in "Resolving Conflicts" below.
+
+### 3. Find what the later release shipped
+
+Find the release tags and branches that already carry the ticket:
+
+```bash
+git tag -l '7.4.13-u*' | sort -V | tail
+git log --oneline --grep=<TICKET> <later-tag> --not <base>
+```
+
+Pick the oldest later tag that has the whole ticket (for example `7.4.13-u125` for a `u92` backport). Then:
+
+- List its commits for the ticket and the files each touches (`git show --stat`).
+- Find prerequisite tickets on the same files that the target branch lacks: `git log --oneline <base>..<later-tag> -- <file>` for each key file. These explain renames and moved code (for example `LPS-197317` renamed `WorkflowDefinitionModelResourcePermission` to `KaleoDefinitionModelResourcePermission` and retargeted its headless consumer; `LPD-15433` created the remote `KaleoDefinitionService`).
+- Build the tree of the series without checking anything out, and compare per file:
+
+```bash
+GIT_INDEX_FILE=<scratchpad>/idx git read-tree <base>
+for p in 00*.patch; do GIT_INDEX_FILE=<scratchpad>/idx git apply --cached "$p"; done
+OURS=$(GIT_INDEX_FILE=<scratchpad>/idx git write-tree)
+git diff $OURS <later-tag> -- <file>
+```
+
+  Most differences are unrelated drift between the two updates; look for the ones in the lines the ticket changes.
+- Compare call sites of every new method per file (a patch only changes the calls its own base had; the target branch may have more, for example a second call inside a `CTCollectionThreadLocal.setProductionModeWithSafeCloseable()` block):
+
+```bash
+for f in <files touched by either>; do
+  diff <(git show HEAD:$f | grep -o 'newMethod\w*' | sort | uniq -c) \
+       <(git show <later-tag>:$f | grep -o 'newMethod\w*' | sort | uniq -c)
+done
+```
+
+Then line the series up with the tag (Hard Rule 4), within Hard Rules 1–3:
+
+- Take the tag's version of a file outright when it differs from the series only in style (header, field injection, ordering) and compiles on the target branch.
+- Cherry-pick tag commits of the same ticket that the series lacks when they are refactors of code the series adds (for example `LPD-16334 Better order`, which reorders private helper parameters). Keep their authorship.
+- Port the parts of prerequisite tickets that the series needs to be consistent (a rename plus every OSGi consumer that targets the old name), and nothing else; tell the user which prerequisite changes were folded in and which were left out.
+
+### 4. Regenerate Service Builder output
+
+Never carry generated code from the series into the target branch: the Service Builder templates differ between code lines (old license headers, reflection-based `_setServiceUtilService` versus `setService`). In the series, after the commits that change `service.xml` and the `*ServiceImpl` classes, replace the "Build Service" patch with a fresh run:
+
+```bash
+cd modules/apps/<app>/<app>-service
+../../../../gradlew buildService --offline -q -x :apps:<app>:<app>-api:baseline
+```
+
+(Adjust the `../` count to reach the root `gradlew`. The `baseline` task needs the network; skip it.) Then:
+
+- `git status --untracked-files=all`: commit the new and changed generated files as the "Build Service" commit (keep the original message and author: `git am` the old patch, then replace its files, then `git commit --amend --no-edit`).
+- New files get the current year in their SPDX header; set it to the year the later tag's copy of the same file has (`git show <later-tag>:<file> | sed -n 2p`).
+- Revert any `packageinfo` or `bnd.bnd` change (Hard Rule 2).
+- If you then change a `*ServiceImpl`, run `buildService` again and confirm nothing changes.
+
+### 5. Check every commit, not just the tip
+
+Each patch must stand on its own. For each commit of the series check the files it touches for:
+
+- imports a 3-way merge removed while the code still uses them (the patch's base did not use them; for example `NoSuchModelException` still caught on the target branch);
+- imports left unused because a later hunk removed their last use (for example `PortalUUID` once the `portalUUID` field goes);
+- leftover conflict markers: `git grep -nE '^(<<<<<<<|=======|>>>>>>>)' HEAD -- <files>`;
+- references to classes at their old location (`com.liferay.portal.kernel.workflow.WorkflowDefinitionManager`) when the target branch moved them;
+- OSGi `@Reference(target = "(model.class.name=...)")` filters, `property = "model.class.name=..."` and `resource.name` values that no longer match any component after a rename: `git grep -n 'model.class.name=<old>'`. A mandatory reference with no match keeps its whole component from starting.
+
+Fix a problem in the commit that introduced it: `git reset --hard <that commit>`, edit, `git commit -a --amend --no-edit`, then `git cherry-pick` the later commits back (save the old tip's sha first).
+
+### 6. Compile
+
+First, always run `"$SKILL_DIR/scripts/setup_build.sh"` from the repository root, without asking. It makes sure `build.${USER}.properties` at the root sets `baseline.jar.report.level=off`; it adds only that key and keeps the file's other lines. It also sets the same value in `.gradle/gradle.properties`, which only the next `ant` run regenerates from the build properties. The backport adds API to old packages without version bumps (Hard Rule 2), and the baseline report would flag that.
+
+Compile every module the series touches by deploying it. Construct one Gradle task per module, `:apps:<module_path>:deploy`, where `<module_path>` is the module's path under `modules/apps/` with `/` replaced by `:`, and run them from the `modules/` folder with `blade gw`:
+
+```bash
+cd modules
+blade gw $("$SKILL_DIR/scripts/deploy_tasks.sh" <base> HEAD)
+```
+
+Modules under `modules/dxp/apps/` (for example `portal-workflow-kaleo-forms-web`, `portal-workflow-kaleo-designer-web`) are `:dxp:apps:<module_path>:deploy`, and they exist in Gradle only under the DXP profile. When the series touches one, run `ant setup-profile-dxp` from the repository root once first (it writes `build.profile-dxp.properties`); without it Gradle says `Project 'dxp' not found`. `deploy_tasks.sh` already emits the `:dxp:apps:` form.
+
+Every `ant` run regenerates `.gradle/gradle.properties`. The `update-gradle-properties` macro in `build-common.xml` writes `systemProp.repository.private.{password,url,username}` into it. After `ant setup-profile-dxp`, whose fetched `working.dir.properties` has no private repository, those values are unresolved `${working.dir...}` placeholders, and every build fails with `Authentication scheme 'basic'(BasicAuthentication) is not supported by protocol 'file'`.
+
+The lines are removed because of LPD-2443. When the branch's history (`HEAD`) already has a commit for LPD-2443, which fixes this upstream, `setup_build.sh` leaves `build-common.xml` and the `.gradle/gradle.properties` lines alone. It still sets `baseline.jar.report.level=off`.
+
+`setup_build.sh` handles this automatically:
+- It deletes those three `<entry>` lines from `build-common.xml`, so no `ant` run writes them again.
+- It marks `build-common.xml` `skip-worktree`, so the local edit never appears in `git status`, `git diff` or `git commit -a`, and so never in a patch.
+- It deletes the lines already in `.gradle/gradle.properties`, keeping a copy at `.gradle/gradle.properties.bak`.
+
+Run it again after any `ant` target, in particular after `ant setup-profile-dxp`. The workflow's branches all come from the same base, so they share `build-common.xml`, and switching between them is safe. Before switching to an unrelated branch, or to undo the edit, run `git update-index --no-skip-worktree build-common.xml && git checkout build-common.xml`.
+
+Run the build in the background, since it takes minutes. Never run two Gradle builds at once in the same repository: stop the one you started before starting another. JSP changes are not compiled by `deploy`; read them over by hand.
+
+### 7. Rewrite the patch files and verify
+
+```bash
+git format-patch -q -o <scratchpad>/new <base>..HEAD
+diff <(ls <scratchpad>/new) <(ls <scratchpad>/orig)   # same names, unless one was dropped
+cp <scratchpad>/new/*.patch .                         # remove the old files first if the numbering changed
+git switch <user's branch>
+"$SKILL_DIR/scripts/verify_patches.sh" <base> tmp-<ticket>-rebase^{tree} 00*.patch
+git branch -D tmp-<ticket>-rebase
+git status; git log -1
+```
+
+`verify_patches.sh` applies the series with plain `git am` on a throwaway branch, compares the resulting tree with the one you built, and puts everything back. `git apply --check` on each patch alone against the base is not a valid test: later patches depend on earlier ones.
+
+### 8. Report
+
+Tell the user, per patch, what conflicted and how it was resolved. Then list separately:
+
+- every choice where the series and the later tag differed, and which one was kept;
+- every Hard Rule that overrode the series or the tag (API kept, version bumps skipped, test changes dropped and not ported), and which existing tests may now be out of step with the code;
+- prerequisite-ticket changes folded in and those left out;
+- what was compiled (and what was not: JSPs, DXP modules if the profile could not be set up), and that no tests were run unless they were;
+- confirmation that the user's branch and working tree are unchanged.
+
+## Resolving Conflicts
+
+- **A patch adds a file the target branch already has (add/add).** The patch was made where the file did not exist yet. Keep the target branch's file (its header, its annotations) and carry over only the semantic differences that the later tag also has. Drop differences the tag does not have.
+- **Style versus substance.** Take the target branch's style: SPDX headers instead of the long LGPL header, no `immediate = true` in `@Component` (it was removed codebase-wide), its import order, its `Snapshot` pattern in `*Util` classes (`_workflowDefinitionManagerSnapshot.get()` instead of a static field), its exception handling (for example catching `NoSuchModelException` and rethrowing `NoSuchWorkflowDefinitionException`, including in new shared helpers the series introduces).
+- **A patch removes a method.** Keep it (Hard Rule 1); keep only the patch's additions. Switch the callers the patch switches.
+- **A patch renames a component.** Do the rename as the later tag does, and update every consumer that targets the old name (Step 5). If the later tag did the rename under another ticket, fold that consumer change into this patch and say so.
+- **A file moved between code lines.** Apply the hunk at the new path in the target branch's form; delete any copy `git am` resurrected at the old path.
+- **Patch side and target side changed the same lines differently.** Take the target side's structure and apply the patch's intent to it (for example the JSP whose layout changed: keep the target layout, change only the method call).
+- **A patch becomes empty** after resolution (everything it did was already there, or a change in it was undone to match the later tag): drop it and renumber.
+
+## Scripts
+
+- `scripts/deploy_tasks.sh <base> [<head>]`: prints the `:apps:<module_path>:deploy` tasks for every non-test module touched in the range, for `blade gw`.
+- `scripts/setup_build.sh [<repo root>]`: sets `baseline.jar.report.level=off` in `build.${USER}.properties` and the current `.gradle/gradle.properties`. It also removes the `systemProp.repository.private.*` entries from `build-common.xml` (marked `skip-worktree`) and from `.gradle/gradle.properties`.
+- `scripts/verify_patches.sh <base> <expected-tree|-> <patch>...`: applies the series with plain `git am` on a throwaway branch, optionally compares the tree, and restores the current branch.
