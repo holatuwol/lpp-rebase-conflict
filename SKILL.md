@@ -24,7 +24,7 @@ The worktree is checked out on a target branch (for example `LPE-17943-7.4.13-u9
 ### 1. Take stock
 
 - `git status`, current branch, `git log -1` (the base commit: the release commit under the branch tip; usually the tip itself).
-- If there are no `.patch` files in the root and the user named no `fix-pack-fix-<id>`, or the user mentions a patcher Rebase Conflict, find the fix to rebase on patcher.liferay.com (see "Finding the Fix on Patcher" below). It gives a `fix-pack-fix-<id>` and the release tag that fix was made on. If it reports `NO_CONFLICT`, stop there (see that section).
+- If there are no `.patch` files in the root and the user named no `fix-pack-fix-<id>`, or the user mentions a patcher Rebase Conflict, find the fix to rebase on patcher.liferay.com (see "Finding the Fix on Patcher" below). It gives a `fix-pack-fix-<id>` and the release tag that fix was made on. Tell the user straight away which fix was rebased and where to check it by hand: the `SOURCE_URL` (the original fix on patcher.liferay.com), the `SOURCE_COMPARE` link (its commits on GitHub) and the `CONFLICT_URL` (the Rebase Conflict fix), as clickable links, before starting the rebase. If it reports `NO_CONFLICT`, stop there (see that section).
 - When the user names a ticket and a target version (for example "the LPE-18145 rebase conflict on 7.4.13-u92") and the lookup did not stop, put the worktree on the branch `<TICKET>-<version>` starting at the release tag `<version>`, without asking:
 
   ```bash
@@ -177,6 +177,7 @@ Tell the user, per patch, what conflicted and how it was resolved. Then list sep
 - every choice where the series and the later tag differed, and which one was kept;
 - every Hard Rule that overrode the series or the tag (API kept, version bumps skipped, test changes dropped and not ported), and which existing tests may now be out of step with the code;
 - prerequisite-ticket changes folded in and those left out;
+- for a patcher rebase conflict, the original rebased fix and the conflict fix as links (`SOURCE_URL`, `SOURCE_COMPARE`, `CONFLICT_URL` from `patcher_fix.py`), so the user can check them by hand;
 - what was compiled (and what was not: JSPs, DXP modules if the profile could not be set up), and that no tests were run unless they were;
 - confirmation that the user's branch and working tree are unchanged, or, for a `start_branch.sh` branch, that it now ends at the resolved commits (`git log --oneline <base>..HEAD`).
 
@@ -234,7 +235,7 @@ The script reads patcher.liferay.com's session cookies from Firefox (Windows Fir
 2. Ask the user (AskUserQuestion) to sign in to patcher.liferay.com in Firefox and to wait about 15 seconds after signing in, so Firefox writes its session to disk, then to confirm. Do not ask for their password or cookies.
 3. Run the script again. If it still exits with 2, say so and ask again; do not loop on your own.
 
-Only read from patcher.liferay.com, except for step 9, which submits the conflict fix's edit form once the user agrees to it. Never create, rebase or comment on a fix or build there. Name the conflict fix id and the source fix (id, project version, type) in the report.
+Only read from patcher.liferay.com, except for step 9, which submits the conflict fix's edit form once the user agrees to it. Never create, rebase or comment on a fix or build there. Name the conflict fix id and the source fix (id, project version, type) in the report, with the `SOURCE_URL`, `SOURCE_COMPARE` and `CONFLICT_URL` links.
 
 ## Resolving Conflicts
 
@@ -250,7 +251,7 @@ Only read from patcher.liferay.com, except for step 9, which submits the conflic
 
 - `scripts/deploy_tasks.sh <base> [<head>]`: prints the `:apps:<module_path>:deploy` tasks for every non-test module touched in the range, for `blade gw`.
 - `scripts/setup_build.sh [<repo root>]`: sets `baseline.jar.report.level=off` in `build.${USER}.properties` and the current `.gradle/gradle.properties`. It also removes the `systemProp.repository.private.*` entries from `build-common.xml` (marked `skip-worktree`) and from `.gradle/gradle.properties`.
-- `scripts/patcher_fix.py <TICKET>[,<TICKET>...] [<project version>]`: lists a ticket's fixes on patcher.liferay.com with each Rebase fix's source, and prints `SOURCE fix-pack-fix-<id> <base tag> <conflict fix id>` for the Rebase Conflict fix on that version, or `NO_CONFLICT ...` when there is none. With `--submit [--dry-run] <conflict fix id> <branch> <git remote url>`, updates the conflict fix's Committish and Git Remote URL as its edit form does (`--dry-run` only prints the form). With `--wait <conflict fix id> [<interval> [<timeout>]]`, polls that fix until it is Complete (exit 0) or ends in Conflict, Failed or Rebase Conflict, or times out (exit 1). Exits with 2 when the user must sign in to patcher.liferay.com in Firefox.
+- `scripts/patcher_fix.py <TICKET>[,<TICKET>...] [<project version>]`: lists a ticket's fixes on patcher.liferay.com with each Rebase fix's source, and prints `SOURCE fix-pack-fix-<id> <base tag> <conflict fix id>` for the Rebase Conflict fix on that version (after `SOURCE_URL`, `SOURCE_COMPARE` and `CONFLICT_URL` links to check by hand), or `NO_CONFLICT ...` when there is none. With `--submit [--dry-run] <conflict fix id> <branch> <git remote url>`, updates the conflict fix's Committish and Git Remote URL as its edit form does (`--dry-run` only prints the form). With `--wait <conflict fix id> [<interval> [<timeout>]]`, polls that fix until it is Complete (exit 0) or ends in Conflict, Failed or Rebase Conflict, or times out (exit 1). Exits with 2 when the user must sign in to patcher.liferay.com in Firefox.
 - `scripts/firefox_cookies.py`: reads a site's cookies from Firefox's `cookies.sqlite` and session store without writing to the profile (copied from `okr-cloud-health-index`); used by `patcher_fix.py`.
 - `scripts/start_branch.sh <TICKET> <release tag>`: creates (or switches to) the branch `<TICKET>-<release tag>` at that tag, fetching the tag from `upstream` if needed, and prints `BRANCH <branch> <tag> <tag commit>`. Never moves an existing branch. Exits with 2 on tracked changes and 3 when the existing branch does not contain the tag.
 - `scripts/fork_remote.sh`: prints `<remote> <push url>` for the remote that is the user's fork of liferay-portal-ee (not `liferay/`); exits with 1 when there is none or more than one.

@@ -13,6 +13,8 @@ project version.
 
 The last line is machine-readable when there is one answer:
   SOURCE fix-pack-fix-<id> <base tag> <conflict fix id>
+preceded by the pages to check by hand: SOURCE_URL (the source fix on patcher.liferay.com), SOURCE_COMPARE (its
+commits on GitHub, against its release tag) and CONFLICT_URL (the Rebase Conflict fix).
 or, when no fix (on that project version) has status Rebase Conflict:
   NO_CONFLICT there is no rebase conflict for <tickets> [on <version>][: fix <id> (...) is already Complete on <version>]
 
@@ -266,6 +268,9 @@ def source_fix_ids(cookies, fix_id):
 
 	return [cells[1] for cells in table_rows(text) if len(cells) > 1 and cells[1].isdigit()]
 
+def fix_url(fix_id):
+	return f'{BASE_URL}/group/guest/patching/-/osb_patcher/fixes/{fix_id}'
+
 def ticket_set(content):
 	return frozenset(t.strip() for t in content.split(',') if t.strip())
 
@@ -329,6 +334,9 @@ def main():
 
 	if len(answers) == 1:
 		source_id, base_tag, conflict_id = answers[0]
+		print(f'SOURCE_URL {fix_url(source_id)}')
+		print(f'SOURCE_COMPARE https://github.com/liferay/liferay-portal-ee/compare/{base_tag}...fix-pack-fix-{source_id}')
+		print(f'CONFLICT_URL {fix_url(conflict_id)}')
 		print(f'SOURCE fix-pack-fix-{source_id} {base_tag} {conflict_id}')
 	elif not answers:
 		where = f' on {project_version}' if project_version else ''
@@ -344,7 +352,7 @@ def main():
 		print('more than one Rebase Conflict fix matches; pick one:')
 
 		for source_id, base_tag, conflict_id in answers:
-			print(f'    conflict fix {conflict_id}: fix-pack-fix-{source_id} on {base_tag}')
+			print(f'    conflict fix {conflict_id} ({fix_url(conflict_id)}): fix-pack-fix-{source_id} on {base_tag} ({fix_url(source_id)})')
 
 if __name__ == '__main__':
 	main()
