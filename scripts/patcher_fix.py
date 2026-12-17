@@ -2,6 +2,7 @@
 """Find the patcher.liferay.com fix that a rebase conflict should start from.
 
 Usage: patcher_fix.py <TICKET>[,<TICKET>...] [<project version>]
+       patcher_fix.py --edit-url <conflict fix id> <branch> <git remote url>
 
 Lists the fixes whose content is exactly the given tickets. For each Rebase fix (type Rebase, which is what Patcher
 creates when it carries an existing fix to another project version, and which ends in status Rebase Conflict when that
@@ -13,6 +14,11 @@ The last line is machine-readable when there is one answer:
   SOURCE fix-pack-fix-<id> <base tag> <conflict fix id>
 or, when no fix (on that project version) has status Rebase Conflict:
   NO_CONFLICT there is no rebase conflict for <tickets> [on <version>][: fix <id> (...) is already Complete on <version>]
+
+With --edit-url, prints the URL of the conflict fix's edit form with the branch and the fork's git remote URL as
+Committish and Git Remote URL (and the fix's product and project version), the same parameters the patcher userscript
+and liferay-faster-deploy's patcher script fill the form from. It changes nothing: the user reviews the form and saves.
+Refuses (exit 1) when the fix is not in status Rebase Conflict.
 
 Reads the session cookies from Firefox (firefox_cookies.py) and scrapes the p_auth token. Exits with status 2 when
 Firefox has no valid patcher.liferay.com session: sign in at LOGIN_URL in Firefox, wait ~15 seconds so Firefox saves
@@ -119,7 +125,28 @@ def view_fix(cookies, auth_token, fix_id):
 		'id': fix_id, 'content': data.get('patcherFixName', ''), 'version': data.get('keyVersion', ''),
 		'projectVersion': data.get('patcherProjectVersionName', ''),
 		'status': STATUS_LABELS.get(data.get('status'), data.get('status')), 'type': TYPE_LABELS.get(data.get('type'), data.get('type')),
+		'productVersionId': data.get('patcherProductVersionId', ''), 'projectVersionId': data.get('patcherProjectVersionId', ''),
 	}
+
+def edit_url(fix_id, committish, git_remote_url):
+	cookies, auth_token = get_session()
+	fix = view_fix(cookies, auth_token, fix_id)
+
+	print(describe(fix), file=sys.stderr)
+
+	if fix['status'] != 'Rebase Conflict':
+		print(f"fix {fix_id} is {fix['status']}, not Rebase Conflict; not updating it", file=sys.stderr)
+		sys.exit(1)
+
+	# the userscript copies these values into the form as they are, without decoding them
+	params = {
+		'patcherProductVersionId': fix['productVersionId'], 'patcherProjectVersionId': fix['projectVersionId'],
+		'patcherFixName': fix['content'], 'committish': committish, 'gitRemoteURL': git_remote_url,
+	}
+
+	query = '&'.join(f'{NS}{key}={value}' for key, value in params.items() if value)
+
+	print(f'{BASE_URL}/group/guest/patching/-/osb_patcher/fixes/{fix_id}/edit?{query}')
 
 def source_fix_ids(cookies, fix_id):
 	"""The fixes listed on a fix's "View Fixes" page: for a Rebase fix, the fix it was rebased from."""
@@ -138,6 +165,14 @@ def main():
 	if len(sys.argv) < 2:
 		print(__doc__, file=sys.stderr)
 		sys.exit(1)
+
+	if sys.argv[1] == '--edit-url':
+		if len(sys.argv) != 5:
+			print(__doc__, file=sys.stderr)
+			sys.exit(1)
+
+		edit_url(*sys.argv[2:5])
+		return
 
 	tickets = sorted(ticket_set(sys.argv[1].upper()))
 	project_version = sys.argv[2] if len(sys.argv) > 2 else None
