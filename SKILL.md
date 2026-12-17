@@ -101,7 +101,7 @@ Then line the series up with the tag (Hard Rule 4), within Hard Rules 1–3:
 
 ### 4. Regenerate Service Builder output
 
-First pick the JDK (see "Picking the JDK" below); every `gradlew`, `ant` and `blade gw` command in this step and the next runs with it.
+First pick the JDK (see "Picking the JDK" below); every `gradlew`, `ant` and `blade gw` command in this step and the next runs with it. Then make sure the portal tools and core snapshots match the branch (see "Portal snapshots" in step 6) before running `buildService`.
 
 Never carry generated code from the series into the target branch: the Service Builder templates differ between code lines (old license headers, reflection-based `_setServiceUtilService` versus `setService`). In the series, after the commits that change `service.xml` and the `*ServiceImpl` classes, replace the "Build Service" patch with a fresh run:
 
@@ -132,6 +132,25 @@ Fix a problem in the commit that introduced it: `git reset --hard <that commit>`
 ### 6. Compile
 
 First, always run `"$SKILL_DIR/scripts/setup_build.sh"` from the repository root, without asking. It makes sure `build.${USER}.properties` at the root sets `baseline.jar.report.level=off`; it adds only that key and keeps the file's other lines. It also sets the same value in `.gradle/gradle.properties`, which only the next `ant` run regenerates from the build properties. The backport adds API to old packages without version bumps (Hard Rule 2), and the baseline report would flag that.
+
+#### Portal snapshots
+
+Modules compile against the portal core jars (`portal-kernel`, `portal-impl`, `util-*`, …) that `ant install-portal-snapshots` puts in the worktree's local Maven repository (`.m2` at the root), and against the portal tools that `ant setup-sdk` builds into `tools/sdk`. Before the first Gradle command of the run, with the series applied (on `tmp-<ticket>-rebase`), run from the repository root:
+
+```bash
+"$SKILL_DIR/scripts/portal_snapshots.sh"
+```
+
+It prints `OK`, or `NEEDED` with the reasons: `tools/sdk` was never set up, there is no `portal-kernel` snapshot for this portal version, or the installed snapshots were built (the `Git-SHA` in their manifest) from a commit whose portal core differs from `HEAD`'s, because the series changes the core or they were built on another branch. When it says `NEEDED`, run, without asking, in the background (it takes many minutes):
+
+```bash
+JAVA_HOME=<jdk> PATH=<jdk>/bin:$PATH ant setup-sdk compile install-portal-snapshots
+"$SKILL_DIR/scripts/setup_build.sh"
+```
+
+then run `portal_snapshots.sh` again; it should say `OK`. If the series later changes the core again (a fix in step 5), repeat. When `ant setup-profile-dxp` is needed too, run it before these targets.
+
+#### Deploy
 
 Compile every module the series touches by deploying it. Construct one Gradle task per module, `:apps:<module_path>:deploy`, where `<module_path>` is the module's path under `modules/apps/` with `/` replaced by `:`, and run them from the `modules/` folder with `blade gw`:
 
@@ -272,6 +291,7 @@ When it exits with 1, there is no JDK of that version on the machine. Never buil
 - `scripts/deploy_tasks.sh <base> [<head>]`: prints the `:apps:<module_path>:deploy` tasks for every non-test module touched in the range, for `blade gw`.
 - `scripts/setup_build.sh [<repo root>]`: sets `baseline.jar.report.level=off` in `build.${USER}.properties` and the current `.gradle/gradle.properties`. It also removes the `systemProp.repository.private.*` entries from `build-common.xml` (marked `skip-worktree`) and from `.gradle/gradle.properties`.
 - `scripts/java_home.sh [<repo root>]`: prints `REQUIRED <major> <file>` from `ant.build.javac.source` and `JAVA_HOME <path>` for a matching JDK on the machine; exits with 1 when there is none. With `--install <major> [<folder>]`, downloads the latest Zulu JDK of that version from Azul into the folder (default `~/.jdks`; SHA-256 checked) and prints its `JAVA_HOME`.
+- `scripts/portal_snapshots.sh [<head>]`: prints `OK`, or `NEEDED` with reasons, for whether `ant setup-sdk compile install-portal-snapshots` must run before Gradle builds: no `tools/sdk` jars, no `portal-kernel` snapshot for this version, or snapshots built from a commit whose portal core differs from `<head>`.
 - `scripts/patcher_fix.py <TICKET>[,<TICKET>...] [<project version>]`: lists a ticket's fixes on patcher.liferay.com with each Rebase fix's source, and prints `SOURCE fix-pack-fix-<id> <base tag> <conflict fix id>` for the Rebase Conflict fix on that version (after `SOURCE_URL`, `SOURCE_COMPARE` and `CONFLICT_URL` links to check by hand), or `NO_CONFLICT ...` when there is none. With `--submit [--dry-run] <conflict fix id> <branch> <git remote url>`, updates the conflict fix's Committish and Git Remote URL as its edit form does (`--dry-run` only prints the form). With `--wait <conflict fix id> [<interval> [<timeout>]]`, polls that fix until it is Complete (exit 0) or ends in Conflict, Failed or Rebase Conflict, or times out (exit 1). Exits with 2 when the user must sign in to patcher.liferay.com in Firefox.
 - `scripts/firefox_cookies.py`: reads a site's cookies from Firefox's `cookies.sqlite` and session store without writing to the profile (copied from `okr-cloud-health-index`); used by `patcher_fix.py`.
 - `scripts/start_branch.sh <TICKET> <release tag>`: creates (or switches to) the branch `<TICKET>-<release tag>` at that tag, fetching the tag from `upstream` if needed, and prints `BRANCH <branch> <tag> <tag commit>`. Never moves an existing branch. Exits with 2 on tracked changes and 3 when the existing branch does not contain the tag.
