@@ -10,10 +10,12 @@
 #           JAVA_HOME <path>       (exit 0)
 #   Exit 1: no JDK of that version here; lists where it looked.
 #
-# Usage: java_home.sh --install <major>
-#   Downloads the latest Eclipse Temurin JDK <major> from api.adoptium.net
-#   into ~/.jdks, checks its SHA-256, and prints JAVA_HOME <path>. Only run
-#   this after the user has agreed to it.
+# Usage: java_home.sh --install <major> [<folder>]
+#   Downloads the latest Zulu JDK <major> (Azul's free OpenJDK build, the
+#   CA tar.gz for this OS and CPU) from cdn.azul.com, as listed by
+#   api.azul.com, checks its SHA-256, unpacks it into <folder> (default
+#   ~/.jdks), and prints JAVA_HOME <path>. Only run this after the user has
+#   agreed to it.
 
 set -euo pipefail
 
@@ -35,12 +37,20 @@ jdk_major() {
 	echo "${version%%[._+-]*}"
 }
 
+sha256() {
+	if command -v sha256sum >/dev/null; then
+		sha256sum "$1" | cut -d' ' -f1
+	else
+		shasum -a 256 "$1" | cut -d' ' -f1
+	fi
+}
+
 install_jdk() {
-	local major="$1" os arch json link checksum name tmp
+	local major="$1" dest="${2:-${HOME}/.jdks}" os arch query uuid link checksum name top
 
 	case "$(uname -s)" in
 		Linux) os=linux ;;
-		Darwin) os=mac ;;
+		Darwin) os=macos ;;
 		*) echo "Unsupported OS $(uname -s)" >&2; exit 1 ;;
 	esac
 
@@ -50,39 +60,61 @@ install_jdk() {
 		*) echo "Unsupported architecture $(uname -m)" >&2; exit 1 ;;
 	esac
 
-	json="$(curl -fsS --max-time 60 "https://api.adoptium.net/v3/assets/latest/${major}/hotspot?architecture=${arch}&image_type=jdk&os=${os}&vendor=eclipse")"
+	# The latest generally available Zulu (Azul's free OpenJDK build) JDK of that version
+	query="java_version=${major}&os=${os}&arch=${arch}&archive_type=tar.gz&java_package_type=jdk&javafx_bundled=false"
+	query="${query}&crac_supported=false&latest=true&release_status=ga&availability_types=CA&page=1&page_size=1"
 
-	read -r link checksum name < <(printf '%s' "${json}" | python3 -I -c '
+	uuid="$(curl -fsS --max-time 60 "https://api.azul.com/metadata/v1/zulu/packages/?${query}" | python3 -I -c '
 import json, sys
-package = json.load(sys.stdin)[0]["binary"]["package"]
-print(package["link"], package["checksum"], package["name"])')
+packages = json.load(sys.stdin)
+print(packages[0]["package_uuid"] if packages else "")')"
 
-	mkdir -p "${HOME}/.jdks"
-	tmp="$(mktemp -d "${HOME}/.jdks/.download-XXXXXX")"
-	trap 'rm -rf "${tmp}"' EXIT
-
-	echo "Downloading ${name}" >&2
-	curl -fsSL --max-time 900 -o "${tmp}/${name}" "${link}"
-
-	if [ "$(sha256sum "${tmp}/${name}" | cut -d' ' -f1)" != "${checksum}" ]; then
-		echo "SHA-256 of ${name} does not match ${checksum}; not installing it" >&2
+	if [ -z "${uuid}" ]; then
+		echo "Azul has no Zulu JDK ${major} for ${os} ${arch}" >&2
 		exit 1
 	fi
 
-	mkdir "${tmp}/x"
-	tar -xzf "${tmp}/${name}" -C "${tmp}/x"
+	read -r link checksum name < <(curl -fsS --max-time 60 "https://api.azul.com/metadata/v1/zulu/packages/${uuid}" | python3 -I -c '
+import json, sys
+package = json.load(sys.stdin)
+print(package["download_url"], package["sha256_hash"], package["name"])')
 
-	local top
-	top="$(ls "${tmp}/x")"
+	mkdir -p "${dest}"
 
-	if [ -d "${HOME}/.jdks/${top}" ]; then
-		echo "${HOME}/.jdks/${top} already exists" >&2
+	# Zulu archives unpack into a folder named like the archive
+	top="${name%.tar.gz}"
+
+	if [ -d "${dest}/${top}" ]; then
+		echo "${dest}/${top} is already there; not downloading it again" >&2
 	else
-		mv "${tmp}/x/${top}" "${HOME}/.jdks/${top}"
+		tmp="$(mktemp -d "${dest}/.download-XXXXXX")"
+		trap 'rm -rf "${tmp:-}"' EXIT
+
+		echo "Downloading ${name}" >&2
+		curl -fsSL --max-time 900 -o "${tmp}/${name}" "${link}"
+
+		if [ "$(sha256 "${tmp}/${name}")" != "${checksum}" ]; then
+			echo "SHA-256 of ${name} does not match ${checksum}; not installing it" >&2
+			exit 1
+		fi
+
+		mkdir "${tmp}/x"
+		tar -xzf "${tmp}/${name}" -C "${tmp}/x"
+		top="$(ls "${tmp}/x")"
+
+		if [ -e "${dest}/${top}" ]; then
+			echo "${dest}/${top} already exists; using it" >&2
+		else
+			mv "${tmp}/x/${top}" "${dest}/${top}"
+		fi
 	fi
 
-	local home="${HOME}/.jdks/${top}"
-	[ -d "${home}/Contents/Home" ] && home="${home}/Contents/Home"
+	local home="${dest}/${top}"
+
+	# macOS archives hold the JDK in zulu-<major>.jdk/Contents/Home
+	for candidate in "${home}"/*.jdk/Contents/Home "${home}/Contents/Home"; do
+		[ -d "${candidate}" ] && home="${candidate}" && break
+	done
 
 	if [ "$(jdk_major "${home}")" != "${major}" ]; then
 		echo "${home} is not a JDK ${major}" >&2
@@ -93,7 +125,7 @@ print(package["link"], package["checksum"], package["name"])')
 }
 
 if [ "${1:-}" = "--install" ]; then
-	install_jdk "${2:?usage: java_home.sh --install <major>}"
+	install_jdk "${2:?usage: java_home.sh --install <major> [<folder>]}" "${3:-}"
 	exit 0
 fi
 
