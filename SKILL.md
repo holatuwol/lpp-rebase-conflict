@@ -1,11 +1,11 @@
 ---
 name: lpp-rebase-conflict
-description: Rebase a series of git format-patch files (NNNN-*.patch, usually a fix backported from master or a newer release) onto an older Liferay DXP release branch such as LPE-12345-7.4.13-u92, resolving every conflict so the patches apply cleanly with plain `git am`, matching the code a later release tag already ships for the same ticket, never deleting public API, never touching packageinfo or bnd.bnd versions, regenerating Service Builder output on the target branch, compiling every touched module with `blade gw :apps:<module>:deploy`, and rewriting the .patch files in place. Use when the user asks to fix the conflicts in .patch files, backport or port patches to an older update (u92, u102, ...), make a patch series apply to a hotfix branch, or compare such a backport with what a later update (for example 7.4.13-u125) did, or names a `fix-pack-fix-<id>` whose patches should be applied to the branch (that name is a tag on the `upstream` remote, not a local file).
+description: Rebase a series of git format-patch files (NNNN-*.patch, usually a fix backported from master or a newer release) onto an older Liferay DXP release branch such as LPE-12345-7.4.13-u92, resolving every conflict so the patches apply cleanly with plain `git am`, matching the code a later release tag already ships for the same ticket, never deleting public API, never touching packageinfo or bnd.bnd versions, regenerating Service Builder output on the target branch, compiling every touched module with `blade gw :apps:<module>:deploy`, and rewriting the .patch files in place. Use when the user asks to fix the conflicts in .patch files, backport or port patches to an older update (u92, u102, ...), make a patch series apply to a hotfix branch, or compare such a backport with what a later update (for example 7.4.13-u125) did, or names a `fix-pack-fix-<id>` whose patches should be applied to the branch (that name is a tag on the `upstream` remote, not a local file), or reports a Rebase Conflict on patcher.liferay.com for a ticket and version (the fix to rebase is then looked up on patcher.liferay.com, which needs the user to be signed in there in Firefox).
 ---
 
 # Rebase a Patch Series Onto an Older Release Branch
 
-The worktree is checked out on a target branch (for example `LPE-17943-7.4.13-u92`) whose base is a release commit. Its root holds a numbered `git format-patch` series (`0001-TICKET-....patch` …), ignored by `.gitignore` (`/*.patch`). When the user names the series as `fix-pack-fix-<id>` instead, the series is not on disk yet: it comes from that tag on the `upstream` remote (step 1). The patches were made against another code line and conflict with this one. The job: resolve the conflicts on a throwaway branch, line the result up with what Liferay shipped later for the same ticket, compile it, and rewrite the `.patch` files so they apply cleanly to the target branch with plain `git am`.
+The worktree is checked out on a target branch (for example `LPE-17943-7.4.13-u92`) whose base is a release commit. Its root holds a numbered `git format-patch` series (`0001-TICKET-....patch` …), ignored by `.gitignore` (`/*.patch`). When the user names the series as `fix-pack-fix-<id>` instead, the series is not on disk yet: it comes from that tag on the `upstream` remote (step 1). When neither is given, the series is the fix that patcher.liferay.com tried to rebase onto the target version and failed with a Rebase Conflict; step 1 looks it up. The patches were made against another code line and conflict with this one. The job: resolve the conflicts on a throwaway branch, line the result up with what Liferay shipped later for the same ticket, compile it, and rewrite the `.patch` files so they apply cleanly to the target branch with plain `git am`.
 
 `SKILL_DIR` below is the folder that holds this file (`~/.claude/skills/lpp-rebase-conflict`).
 
@@ -23,6 +23,7 @@ The worktree is checked out on a target branch (for example `LPE-17943-7.4.13-u9
 ### 1. Take stock
 
 - `git status`, current branch, `git log -1` (the base commit: the release commit under the branch tip; usually the tip itself).
+- If there are no `.patch` files in the root and the user named no `fix-pack-fix-<id>`, or the user mentions a patcher Rebase Conflict, find the fix to rebase on patcher.liferay.com (see "Finding the Fix on Patcher" below). It gives a `fix-pack-fix-<id>` and the release tag that fix was made on; carry on with the next bullet.
 - If the user named a `fix-pack-fix-<id>` (for example `fix-pack-fix-295968803`), that is the name of a tag on the `upstream` remote. Do not search the disk for it. Fetch only that tag:
 
   ```bash
@@ -30,7 +31,7 @@ The worktree is checked out on a target branch (for example `LPE-17943-7.4.13-u9
   git log --oneline -n 30 fix-pack-fix-<id>
   ```
 
-  The tag points at the fix commits stacked on top of the release commit of the code line they were made for. Find that release commit (the first commit down the log whose subject is a release commit, such as `7.4.13 Update NN Release Apps: ...` or `7.4.3.NN GANN Release ...`, or is reachable from a release tag: `git describe --tags --abbrev=0 --match '7.4.*' fix-pack-fix-<id>^`), and check with the user if it is not clear. Then write the series into the worktree root, where `/*.patch` is ignored, and carry on as if it had been there:
+  The tag points at the fix commits stacked on top of the release commit of the code line they were made for. When the fix came from `patcher_fix.py`, that release commit is the base tag on its `SOURCE` line (the fix's project version, such as `7.4.13-u41` or `2026.q1.12`); fetch the tag from `upstream` the same way if `git tag -l <base tag>` does not list it, and check that `git merge-base --is-ancestor <base tag> fix-pack-fix-<id>`. Otherwise find that release commit (the first commit down the log whose subject is a release commit, such as `7.4.13 Update NN Release Apps: ...` or `7.4.3.NN GANN Release ...`, or is reachable from a release tag: `git describe --tags --abbrev=0 --match '7.4.*' fix-pack-fix-<id>^`), and check with the user if it is not clear. Then write the series into the worktree root, where `/*.patch` is ignored, and carry on as if it had been there:
 
   ```bash
   git format-patch -q -o . <fix-pack-release-commit>..fix-pack-fix-<id>
@@ -168,6 +169,26 @@ Tell the user, per patch, what conflicted and how it was resolved. Then list sep
 - what was compiled (and what was not: JSPs, DXP modules if the profile could not be set up), and that no tests were run unless they were;
 - confirmation that the user's branch and working tree are unchanged.
 
+## Finding the Fix on Patcher
+
+When patcher.liferay.com rebases an existing fix onto another project version, it creates a fix of type Rebase; if the rebase fails, that fix has status Rebase Conflict and no git hash. The fix it was rebased from is the only entry on the Rebase fix's "View Fixes" page (`osb_patcher/fixes/<id>/fixes`), and its commits are the `fix-pack-fix-<source id>` tag on `upstream`, on top of the release tag named after its project version.
+
+Take the ticket and the project version from the branch name (`LPE-17988-7.4.13-u92` is `LPE-17988` on `7.4.13-u92`; quarterly names such as `2026.q1.15` work the same way), and run:
+
+```bash
+python3 -I "$SKILL_DIR/scripts/patcher_fix.py" <TICKET>[,<TICKET>...] <project version>
+```
+
+It lists every fix whose content is exactly those tickets, with each Rebase fix's source, and ends with `SOURCE fix-pack-fix-<id> <base tag> <conflict fix id>` when exactly one Rebase Conflict fix on that version matches. If it instead reports no Rebase Conflict fix, or more than one, show the user the list and ask which fix to start from (usually the newest Complete Patch fix on the nearest project version); do not guess.
+
+The script reads patcher.liferay.com's session cookies from Firefox (Windows Firefox through WSL, then Linux Firefox; `FIREFOX_PROFILE` picks one profile) and scrapes the `p_auth` token from the patching page. It exits with status 2 when Firefox has no valid session. Then:
+
+1. Open the login page in Firefox: `wslbrowser https://patcher.liferay.com/c/portal/login` under WSL (`xdg-open` elsewhere), in the background.
+2. Ask the user (AskUserQuestion) to sign in to patcher.liferay.com in Firefox and to wait about 15 seconds after signing in, so Firefox writes its session to disk, then to confirm. Do not ask for their password or cookies.
+3. Run the script again. If it still exits with 2, say so and ask again; do not loop on your own.
+
+Only read from patcher.liferay.com: never create, edit, rebase or comment on a fix or build there. Name the conflict fix id and the source fix (id, project version, type) in the report.
+
 ## Resolving Conflicts
 
 - **A patch adds a file the target branch already has (add/add).** The patch was made where the file did not exist yet. Keep the target branch's file (its header, its annotations) and carry over only the semantic differences that the later tag also has. Drop differences the tag does not have.
@@ -182,4 +203,6 @@ Tell the user, per patch, what conflicted and how it was resolved. Then list sep
 
 - `scripts/deploy_tasks.sh <base> [<head>]`: prints the `:apps:<module_path>:deploy` tasks for every non-test module touched in the range, for `blade gw`.
 - `scripts/setup_build.sh [<repo root>]`: sets `baseline.jar.report.level=off` in `build.${USER}.properties` and the current `.gradle/gradle.properties`. It also removes the `systemProp.repository.private.*` entries from `build-common.xml` (marked `skip-worktree`) and from `.gradle/gradle.properties`.
+- `scripts/patcher_fix.py <TICKET>[,<TICKET>...] [<project version>]`: lists a ticket's fixes on patcher.liferay.com with each Rebase fix's source, and prints `SOURCE fix-pack-fix-<id> <base tag> <conflict fix id>` for the Rebase Conflict fix on that version. Exits with 2 when the user must sign in to patcher.liferay.com in Firefox.
+- `scripts/firefox_cookies.py`: reads a site's cookies from Firefox's `cookies.sqlite` and session store without writing to the profile (copied from `okr-cloud-health-index`); used by `patcher_fix.py`.
 - `scripts/verify_patches.sh <base> <expected-tree|-> <patch>...`: applies the series with plain `git am` on a throwaway branch, optionally compares the tree, and restores the current branch.
