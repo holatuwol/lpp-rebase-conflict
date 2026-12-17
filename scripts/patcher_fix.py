@@ -11,6 +11,8 @@ project version.
 
 The last line is machine-readable when there is one answer:
   SOURCE fix-pack-fix-<id> <base tag> <conflict fix id>
+or, when no fix (on that project version) has status Rebase Conflict:
+  NO_CONFLICT there is no rebase conflict for <tickets> [on <version>][: fix <id> (...) is already Complete on <version>]
 
 Reads the session cookies from Firefox (firefox_cookies.py) and scrapes the p_auth token. Exits with status 2 when
 Firefox has no valid patcher.liferay.com session: sign in at LOGIN_URL in Firefox, wait ~15 seconds so Firefox saves
@@ -169,7 +171,15 @@ def main():
 		source_id, base_tag, conflict_id = answers[0]
 		print(f'SOURCE fix-pack-fix-{source_id} {base_tag} {conflict_id}')
 	elif not answers:
-		print(f"no Rebase Conflict fix{' on ' + project_version if project_version else ''} for {','.join(tickets)}")
+		where = f' on {project_version}' if project_version else ''
+		complete = [fix for fix in fixes if fix['status'] == 'Complete' and (project_version is None or fix['projectVersion'] == project_version)]
+		detail = ''
+
+		if project_version and complete:
+			latest = max(complete, key=lambda fix: int(fix['id']))
+			detail = f": fix {latest['id']} ({latest['type']}, git hash {latest['gitHash']}) is already Complete{where}"
+
+		print(f"NO_CONFLICT there is no rebase conflict for {','.join(tickets)}{where}{detail}")
 	else:
 		print('more than one Rebase Conflict fix matches; pick one:')
 

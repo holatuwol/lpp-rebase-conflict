@@ -23,7 +23,7 @@ The worktree is checked out on a target branch (for example `LPE-17943-7.4.13-u9
 ### 1. Take stock
 
 - `git status`, current branch, `git log -1` (the base commit: the release commit under the branch tip; usually the tip itself).
-- If there are no `.patch` files in the root and the user named no `fix-pack-fix-<id>`, or the user mentions a patcher Rebase Conflict, find the fix to rebase on patcher.liferay.com (see "Finding the Fix on Patcher" below). It gives a `fix-pack-fix-<id>` and the release tag that fix was made on; carry on with the next bullet.
+- If there are no `.patch` files in the root and the user named no `fix-pack-fix-<id>`, or the user mentions a patcher Rebase Conflict, find the fix to rebase on patcher.liferay.com (see "Finding the Fix on Patcher" below). It gives a `fix-pack-fix-<id>` and the release tag that fix was made on; carry on with the next bullet. If it reports `NO_CONFLICT`, stop there (see that section).
 - If the user named a `fix-pack-fix-<id>` (for example `fix-pack-fix-295968803`), that is the name of a tag on the `upstream` remote. Do not search the disk for it. Fetch only that tag:
 
   ```bash
@@ -179,7 +179,10 @@ Take the ticket and the project version from the branch name (`LPE-17988-7.4.13-
 python3 -I "$SKILL_DIR/scripts/patcher_fix.py" <TICKET>[,<TICKET>...] <project version>
 ```
 
-It lists every fix whose content is exactly those tickets, with each Rebase fix's source, and ends with `SOURCE fix-pack-fix-<id> <base tag> <conflict fix id>` when exactly one Rebase Conflict fix on that version matches. If it instead reports no Rebase Conflict fix, or more than one, show the user the list and ask which fix to start from (usually the newest Complete Patch fix on the nearest project version); do not guess.
+It lists every fix whose content is exactly those tickets, with each Rebase fix's source, and ends with `SOURCE fix-pack-fix-<id> <base tag> <conflict fix id>` when exactly one Rebase Conflict fix on that version matches.
+
+- `NO_CONFLICT ...`: no fix for those tickets on that version has status Rebase Conflict. Tell the user there is no rebase conflict for the ticket on that version, quoting the line (it names the fix already Complete there, if any, and its git hash), and stop: do not pick another fix to rebase, fetch tags, or create branches. Go on only if the user then asks for something else, such as redoing the fix from a `fix-pack-fix-<id>` they name.
+- More than one Rebase Conflict fix: show the user the list and ask which one to resolve; do not guess.
 
 The script reads patcher.liferay.com's session cookies from Firefox (Windows Firefox through WSL, then Linux Firefox; `FIREFOX_PROFILE` picks one profile) and scrapes the `p_auth` token from the patching page. It exits with status 2 when Firefox has no valid session. Then:
 
@@ -203,6 +206,6 @@ Only read from patcher.liferay.com: never create, edit, rebase or comment on a f
 
 - `scripts/deploy_tasks.sh <base> [<head>]`: prints the `:apps:<module_path>:deploy` tasks for every non-test module touched in the range, for `blade gw`.
 - `scripts/setup_build.sh [<repo root>]`: sets `baseline.jar.report.level=off` in `build.${USER}.properties` and the current `.gradle/gradle.properties`. It also removes the `systemProp.repository.private.*` entries from `build-common.xml` (marked `skip-worktree`) and from `.gradle/gradle.properties`.
-- `scripts/patcher_fix.py <TICKET>[,<TICKET>...] [<project version>]`: lists a ticket's fixes on patcher.liferay.com with each Rebase fix's source, and prints `SOURCE fix-pack-fix-<id> <base tag> <conflict fix id>` for the Rebase Conflict fix on that version. Exits with 2 when the user must sign in to patcher.liferay.com in Firefox.
+- `scripts/patcher_fix.py <TICKET>[,<TICKET>...] [<project version>]`: lists a ticket's fixes on patcher.liferay.com with each Rebase fix's source, and prints `SOURCE fix-pack-fix-<id> <base tag> <conflict fix id>` for the Rebase Conflict fix on that version, or `NO_CONFLICT ...` when there is none. Exits with 2 when the user must sign in to patcher.liferay.com in Firefox.
 - `scripts/firefox_cookies.py`: reads a site's cookies from Firefox's `cookies.sqlite` and session store without writing to the profile (copied from `okr-cloud-health-index`); used by `patcher_fix.py`.
 - `scripts/verify_patches.sh <base> <expected-tree|-> <patch>...`: applies the series with plain `git am` on a throwaway branch, optionally compares the tree, and restores the current branch.
