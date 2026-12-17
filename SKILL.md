@@ -23,7 +23,14 @@ The worktree is checked out on a target branch (for example `LPE-17943-7.4.13-u9
 ### 1. Take stock
 
 - `git status`, current branch, `git log -1` (the base commit: the release commit under the branch tip; usually the tip itself).
-- If there are no `.patch` files in the root and the user named no `fix-pack-fix-<id>`, or the user mentions a patcher Rebase Conflict, find the fix to rebase on patcher.liferay.com (see "Finding the Fix on Patcher" below). It gives a `fix-pack-fix-<id>` and the release tag that fix was made on; carry on with the next bullet. If it reports `NO_CONFLICT`, stop there (see that section).
+- If there are no `.patch` files in the root and the user named no `fix-pack-fix-<id>`, or the user mentions a patcher Rebase Conflict, find the fix to rebase on patcher.liferay.com (see "Finding the Fix on Patcher" below). It gives a `fix-pack-fix-<id>` and the release tag that fix was made on. If it reports `NO_CONFLICT`, stop there (see that section).
+- When the user names a ticket and a target version (for example "the LPE-18145 rebase conflict on 7.4.13-u92") and the lookup did not stop, put the worktree on the branch `<TICKET>-<version>` starting at the release tag `<version>`, without asking:
+
+  ```bash
+  "$SKILL_DIR/scripts/start_branch.sh" <TICKET> <version>
+  ```
+
+  It fetches the tag from `upstream` if it is not local, creates the branch at the tag and switches to it, or switches to the branch if it already exists and contains the tag; it never moves an existing branch. Untracked and ignored files, such as the `.patch` series, stay in the worktree. It ends with `BRANCH <branch> <tag> <tag commit>`; that tag commit is the base commit for every later step, and this branch is the user's branch for Hard Rule 5. If it exits with 2 (tracked changes on the current branch) or 3 (the branch exists without the tag, or is checked out in another worktree), show the user its message and ask how to go on; do not stash, reset or delete anything. Then carry on with the next bullet.
 - If the user named a `fix-pack-fix-<id>` (for example `fix-pack-fix-295968803`), that is the name of a tag on the `upstream` remote. Do not search the disk for it. Fetch only that tag:
 
   ```bash
@@ -173,7 +180,7 @@ Tell the user, per patch, what conflicted and how it was resolved. Then list sep
 
 When patcher.liferay.com rebases an existing fix onto another project version, it creates a fix of type Rebase; if the rebase fails, that fix has status Rebase Conflict and no git hash. The fix it was rebased from is the only entry on the Rebase fix's "View Fixes" page (`osb_patcher/fixes/<id>/fixes`), and its commits are the `fix-pack-fix-<source id>` tag on `upstream`, on top of the release tag named after its project version.
 
-Take the ticket and the project version from the branch name (`LPE-17988-7.4.13-u92` is `LPE-17988` on `7.4.13-u92`; quarterly names such as `2026.q1.15` work the same way), and run:
+Take the ticket and the project version from the user's request, or else from the branch name (`LPE-17988-7.4.13-u92` is `LPE-17988` on `7.4.13-u92`; quarterly names such as `2026.q1.15` work the same way), and run:
 
 ```bash
 python3 -I "$SKILL_DIR/scripts/patcher_fix.py" <TICKET>[,<TICKET>...] <project version>
@@ -208,4 +215,5 @@ Only read from patcher.liferay.com: never create, edit, rebase or comment on a f
 - `scripts/setup_build.sh [<repo root>]`: sets `baseline.jar.report.level=off` in `build.${USER}.properties` and the current `.gradle/gradle.properties`. It also removes the `systemProp.repository.private.*` entries from `build-common.xml` (marked `skip-worktree`) and from `.gradle/gradle.properties`.
 - `scripts/patcher_fix.py <TICKET>[,<TICKET>...] [<project version>]`: lists a ticket's fixes on patcher.liferay.com with each Rebase fix's source, and prints `SOURCE fix-pack-fix-<id> <base tag> <conflict fix id>` for the Rebase Conflict fix on that version, or `NO_CONFLICT ...` when there is none. Exits with 2 when the user must sign in to patcher.liferay.com in Firefox.
 - `scripts/firefox_cookies.py`: reads a site's cookies from Firefox's `cookies.sqlite` and session store without writing to the profile (copied from `okr-cloud-health-index`); used by `patcher_fix.py`.
+- `scripts/start_branch.sh <TICKET> <release tag>`: creates (or switches to) the branch `<TICKET>-<release tag>` at that tag, fetching the tag from `upstream` if needed, and prints `BRANCH <branch> <tag> <tag commit>`. Never moves an existing branch. Exits with 2 on tracked changes and 3 when the existing branch does not contain the tag.
 - `scripts/verify_patches.sh <base> <expected-tree|-> <patch>...`: applies the series with plain `git am` on a throwaway branch, optionally compares the tree, and restores the current branch.
