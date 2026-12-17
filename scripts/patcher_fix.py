@@ -2,7 +2,8 @@
 """Find the patcher.liferay.com fix that a rebase conflict should start from.
 
 Usage: patcher_fix.py <TICKET>[,<TICKET>...] [<project version>]
-       patcher_fix.py --edit-url <conflict fix id> <branch> <git remote url>
+       patcher_fix.py --submit [--dry-run] <conflict fix id> <branch> <git remote url>
+       patcher_fix.py --wait <conflict fix id> [<interval seconds> [<timeout seconds>]]
 
 Lists the fixes whose content is exactly the given tickets. For each Rebase fix (type Rebase, which is what Patcher
 creates when it carries an existing fix to another project version, and which ends in status Rebase Conflict when that
@@ -15,10 +16,15 @@ The last line is machine-readable when there is one answer:
 or, when no fix (on that project version) has status Rebase Conflict:
   NO_CONFLICT there is no rebase conflict for <tickets> [on <version>][: fix <id> (...) is already Complete on <version>]
 
-With --edit-url, prints the URL of the conflict fix's edit form with the branch and the fork's git remote URL as
-Committish and Git Remote URL (and the fix's product and project version), the same parameters the patcher userscript
-and liferay-faster-deploy's patcher script fill the form from. It changes nothing: the user reviews the form and saves.
-Refuses (exit 1) when the fix is not in status Rebase Conflict.
+With --submit, updates the conflict fix on patcher.liferay.com the way its edit form's Update button does: it reads the
+form, keeps every value it has (product, project version, fix name, workaround), sets Committish to the branch and Git
+Remote URL to the fork, turns Auto Fix off, and posts it. --dry-run prints the form instead of posting it. Refuses
+(exit 1) when the fix is not in status Rebase Conflict, or when the form does not have the fields it expects.
+
+With --wait, polls the conflict fix (it keeps its fix id when it is updated; its type becomes Patch) every interval
+(default 60 s) until patcher finishes with it: exit 0 when it is Complete, 1 when it ends in Conflict, Failed or
+Rebase Conflict again, or when nothing has started by the timeout (default 7200 s), 2 when the session expires.
+Prints one line per change: STATUS <fix id> <status> <type> <jenkins url>.
 
 Reads the session cookies from Firefox (firefox_cookies.py) and scrapes the p_auth token. Exits with status 2 when
 Firefox has no valid patcher.liferay.com session: sign in at LOGIN_URL in Firefox, wait ~15 seconds so Firefox saves
@@ -29,6 +35,7 @@ import html
 import json
 import re
 import sys
+import time
 from os.path import dirname
 
 import requests
@@ -126,27 +133,131 @@ def view_fix(cookies, auth_token, fix_id):
 		'projectVersion': data.get('patcherProjectVersionName', ''),
 		'status': STATUS_LABELS.get(data.get('status'), data.get('status')), 'type': TYPE_LABELS.get(data.get('type'), data.get('type')),
 		'productVersionId': data.get('patcherProductVersionId', ''), 'projectVersionId': data.get('patcherProjectVersionId', ''),
+		'jenkinsURL': jenkins_status_url(data.get('jenkinsResults')),
 	}
 
-def edit_url(fix_id, committish, git_remote_url):
+def jenkins_status_url(jenkins_results):
+	try:
+		results = json.loads(jenkins_results or '[]')
+		return results[-1]['statusURL'] if results else ''
+	except (ValueError, KeyError, TypeError):
+		return ''
+
+def edit_form_fields(cookies, fix_id):
+	"""The fields the fix's edit form posts, with their current values, and the form's action URL."""
+
+	text = get_html(cookies, f'/group/guest/patching/-/osb_patcher/fixes/{fix_id}/edit')
+
+	m = re.search(r'<form\b[^>]*\bid="' + NS + r'fm"[^>]*>(.*?)</form>', text, re.S)
+
+	if m is None:
+		return None, None
+
+	form_tag = m.group(0)[:m.group(0).index('>') + 1]
+	action = html.unescape(re.search(r'action="([^"]+)"', form_tag).group(1))
+	body = m.group(1)
+	fields = {}
+
+	for tag in re.findall(r'<input\b[^>]*>', body):
+		name = re.search(r'name="([^"]+)"', tag)
+		value = re.search(r'value="([^"]*)"', tag)
+		kind = re.search(r'type="([^"]+)"', tag)
+
+		if name is None or (kind and kind.group(1) == 'checkbox' and not re.search(r'\bchecked\b', tag)):
+			continue
+
+		fields[name.group(1)] = html.unescape(value.group(1)) if value else ''
+
+	for name, options in re.findall(r'<select\b[^>]*name="([^"]+)"[^>]*>(.*?)</select>', body, re.S):
+		selected = re.search(r'<option\b(?=[^>]*\bselected\b)[^>]*value="([^"]*)"', options)
+		fields[name] = html.unescape(selected.group(1)) if selected else ''
+
+	for name, value in re.findall(r'<textarea\b[^>]*name="([^"]+)"[^>]*>(.*?)</textarea>', body, re.S):
+		fields[name] = html.unescape(value).strip()
+
+	return action, fields
+
+def submit_fix(fix_id, committish, git_remote_url, dry_run):
 	cookies, auth_token = get_session()
 	fix = view_fix(cookies, auth_token, fix_id)
 
-	print(describe(fix), file=sys.stderr)
+	print(describe(fix))
 
 	if fix['status'] != 'Rebase Conflict':
 		print(f"fix {fix_id} is {fix['status']}, not Rebase Conflict; not updating it", file=sys.stderr)
 		sys.exit(1)
 
-	# the userscript copies these values into the form as they are, without decoding them
-	params = {
-		'patcherProductVersionId': fix['productVersionId'], 'patcherProjectVersionId': fix['projectVersionId'],
-		'patcherFixName': fix['content'], 'committish': committish, 'gitRemoteURL': git_remote_url,
-	}
+	action, fields = edit_form_fields(cookies, fix_id)
 
-	query = '&'.join(f'{NS}{key}={value}' for key, value in params.items() if value)
+	expected = ['id', 'patcherProductVersionId', 'patcherProjectVersionId', 'patcherFixName', 'autoFix', 'committish', 'gitRemoteURL']
+	missing = [name for name in expected if NS + name not in (fields or {})]
 
-	print(f'{BASE_URL}/group/guest/patching/-/osb_patcher/fixes/{fix_id}/edit?{query}')
+	if action is None or missing:
+		print(f'the edit form of fix {fix_id} has changed (missing {missing or "the form"}); update it in the browser instead', file=sys.stderr)
+		sys.exit(1)
+
+	if fields[NS + 'id'] != str(fix_id) or ticket_set(fields[NS + 'patcherFixName']) != ticket_set(fix['content']) or \
+			fields[NS + 'patcherProjectVersionId'] != fix['projectVersionId']:
+		print(f'the edit form does not match fix {fix_id}: {fields}', file=sys.stderr)
+		sys.exit(1)
+
+	fields[NS + 'committish'] = committish
+	fields[NS + 'gitRemoteURL'] = git_remote_url
+	fields[NS + 'autoFix'] = 'false'
+	fields.pop(NS + 'autoFixCheckbox', None)
+
+	if dry_run:
+		print(f'POST {action}')
+
+		for name, value in fields.items():
+			print(f'  {name[len(NS):] if name.startswith(NS) else name} = {value}')
+
+		return
+
+	r = requests.post(
+		action, cookies=cookies, params={'p_auth': auth_token}, data=fields, allow_redirects=False)
+
+	if r.status_code in (301, 302, 303):
+		location = r.headers.get('location', '')
+
+		if 'login' in location or 'authorize' in location:
+			login_required('patcher.liferay.com asked to sign in again')
+
+		print(f'SUBMITTED fix {fix_id}: Committish {committish}, Git Remote URL {git_remote_url}')
+		return
+
+	errors = [cell_text(e) for e in re.findall(r'<div class="alert alert-error"[^>]*>(.*?)</div>', r.text, re.S)]
+	print(f'patcher.liferay.com did not accept the update ({r.status_code}): {"; ".join(errors) or "no error message"}', file=sys.stderr)
+	sys.exit(1)
+
+def wait_fix(fix_id, interval, timeout):
+	started = False
+	last = None
+	elapsed = 0
+
+	while True:
+		cookies, auth_token = get_session()
+		fix = view_fix(cookies, auth_token, fix_id)
+
+		if fix['status'] != last:
+			last = fix['status']
+			print(f"STATUS {fix_id} {fix['status']} {fix['type']} {fix['jenkinsURL'] or '-'}", flush=True)
+
+		if fix['status'] != 'Rebase Conflict':
+			started = True
+
+		if fix['status'] == 'Complete':
+			sys.exit(0)
+
+		if started and fix['status'] in ('Conflict', 'Failed', 'Rebase Conflict'):
+			sys.exit(1)
+
+		if elapsed >= timeout:
+			print(f'TIMEOUT after {elapsed} s: patcher has {"not finished" if started else "not started"} fix {fix_id}', flush=True)
+			sys.exit(1)
+
+		time.sleep(interval)
+		elapsed += interval
 
 def source_fix_ids(cookies, fix_id):
 	"""The fixes listed on a fix's "View Fixes" page: for a Rebase fix, the fix it was rebased from."""
@@ -166,12 +277,26 @@ def main():
 		print(__doc__, file=sys.stderr)
 		sys.exit(1)
 
-	if sys.argv[1] == '--edit-url':
-		if len(sys.argv) != 5:
+	if sys.argv[1] == '--submit':
+		args = sys.argv[2:]
+		dry_run = '--dry-run' in args
+		args = [arg for arg in args if arg != '--dry-run']
+
+		if len(args) != 3:
 			print(__doc__, file=sys.stderr)
 			sys.exit(1)
 
-		edit_url(*sys.argv[2:5])
+		submit_fix(*args, dry_run)
+		return
+
+	if sys.argv[1] == '--wait':
+		if len(sys.argv) < 3:
+			print(__doc__, file=sys.stderr)
+			sys.exit(1)
+
+		interval = int(sys.argv[3]) if len(sys.argv) > 3 else 60
+		timeout = int(sys.argv[4]) if len(sys.argv) > 4 else 7200
+		wait_fix(sys.argv[2], interval, timeout)
 		return
 
 	tickets = sorted(ticket_set(sys.argv[1].upper()))

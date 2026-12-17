@@ -1,6 +1,6 @@
 ---
 name: lpp-rebase-conflict
-description: Rebase a series of git format-patch files (NNNN-*.patch, usually a fix backported from master or a newer release) onto an older Liferay DXP release branch such as LPE-12345-7.4.13-u92, resolving every conflict so the patches apply cleanly with plain `git am`, matching the code a later release tag already ships for the same ticket, never deleting public API, never touching packageinfo or bnd.bnd versions, regenerating Service Builder output on the target branch, compiling every touched module with `blade gw :apps:<module>:deploy`, and rewriting the .patch files in place. Use when the user asks to fix the conflicts in .patch files, backport or port patches to an older update (u92, u102, ...), make a patch series apply to a hotfix branch, or compare such a backport with what a later update (for example 7.4.13-u125) did, or names a `fix-pack-fix-<id>` whose patches should be applied to the branch (that name is a tag on the `upstream` remote, not a local file), or reports a Rebase Conflict on patcher.liferay.com for a ticket and version (the fix to rebase is then looked up on patcher.liferay.com, which needs the user to be signed in there in Firefox; the resolved commits are left on a new <TICKET>-<version> branch, and after asking, it pushes that branch to the user's liferay-portal-ee fork and opens the conflict fix's patcher edit form filled in with it).
+description: Rebase a series of git format-patch files (NNNN-*.patch, usually a fix backported from master or a newer release) onto an older Liferay DXP release branch such as LPE-12345-7.4.13-u92, resolving every conflict so the patches apply cleanly with plain `git am`, matching the code a later release tag already ships for the same ticket, never deleting public API, never touching packageinfo or bnd.bnd versions, regenerating Service Builder output on the target branch, compiling every touched module with `blade gw :apps:<module>:deploy`, and rewriting the .patch files in place. Use when the user asks to fix the conflicts in .patch files, backport or port patches to an older update (u92, u102, ...), make a patch series apply to a hotfix branch, or compare such a backport with what a later update (for example 7.4.13-u125) did, or names a `fix-pack-fix-<id>` whose patches should be applied to the branch (that name is a tag on the `upstream` remote, not a local file), or reports a Rebase Conflict on patcher.liferay.com for a ticket and version (the fix to rebase is then looked up on patcher.liferay.com, which needs the user to be signed in there in Firefox; the resolved commits are left on a new <TICKET>-<version> branch, and after asking, it pushes that branch to the user's liferay-portal-ee fork, updates the conflict fix on patcher.liferay.com to build from it, and watches the fix until patcher finishes).
 ---
 
 # Rebase a Patch Series Onto an Older Release Branch
@@ -188,22 +188,30 @@ Only for a patcher rebase conflict, after the report, and only once the commits 
 "$SKILL_DIR/scripts/fork_remote.sh"     # prints: <remote> <push url>
 ```
 
-If it finds none or several, show its message and ask which remote to use. Then ask the user with AskUserQuestion, naming the branch, the remote and its URL, and the conflict fix id, with these options:
-
-- **Push and update patcher**: push the branch to the fork, then open the conflict fix's edit form on patcher.liferay.com filled in with that branch;
-- **Push only**;
-- **Neither**: stop; tell the user the two commands below so they can run them later.
-
-To push, `git push <remote> <TICKET>-<version>`. If the fork already has that branch and the push is refused, show the user `git log --oneline <remote>/<branch>...HEAD` and ask before `git push --force-with-lease`; never force otherwise.
-
-To update patcher, get the edit form's URL and open it:
+If it finds none or several, show its message and ask which remote to use. Then show the user what the update would post, without posting it:
 
 ```bash
-python3 -I "$SKILL_DIR/scripts/patcher_fix.py" --edit-url <conflict fix id> <TICKET>-<version> <push url>
-wslbrowser '<printed url>'     # xdg-open elsewhere; quote the URL
+python3 -I "$SKILL_DIR/scripts/patcher_fix.py" --submit --dry-run <conflict fix id> <TICKET>-<version> <push url>
 ```
 
-The URL fills in the fix's Committish (the branch) and Git Remote URL (the fork), the same way the patcher userscript and liferay-faster-deploy's `patcher` script do, and the script refuses a fix that is no longer in Rebase Conflict. The user checks the form and saves it; Claude does not submit it. Ask the user to say when they have saved, then run `patcher_fix.py <TICKET> <version>` again and report the fix's new status (Adding, Rebasing or Complete; Conflict or Failed means patcher could not build it, so show the fix's Jenkins link from its page).
+Ask the user with AskUserQuestion, naming the branch, the remote and its URL, and the conflict fix id, with these options:
+
+- **Push and update patcher**: push the branch to the fork, then update the conflict fix on patcher.liferay.com with that branch and watch until patcher finishes;
+- **Push only**;
+- **Neither**: stop; tell the user the commands below so they can run them later.
+
+To push, `git push <remote> <TICKET>-<version>`. If the fork already has that branch and the push is refused, show the user `git log --oneline <remote>/<branch>...HEAD` and ask before `git push --force-with-lease`; never force otherwise. Update patcher only after the push succeeds, since patcher fetches the branch from the fork.
+
+To update patcher, submit the edit form, then watch the fix:
+
+```bash
+python3 -I "$SKILL_DIR/scripts/patcher_fix.py" --submit <conflict fix id> <TICKET>-<version> <push url>
+python3 -I "$SKILL_DIR/scripts/patcher_fix.py" --wait <conflict fix id>        # run in the background
+```
+
+`--submit` posts what the form's Update button posts: it keeps the form's own values, sets Committish to the branch and Git Remote URL to the fork, and turns Auto Fix off. It refuses a fix that is no longer in Rebase Conflict and a form that lacks the fields it expects; then tell the user to update the fix in the browser instead. Submit once: if it fails, show the error and ask; never resubmit on your own.
+
+The fix keeps its fix id (its type becomes Patch). Run `--wait` with the Bash tool's `run_in_background`, so you are notified when it exits; do not poll it yourself. It checks the fix every 60 seconds for up to 2 hours and prints `STATUS <fix id> <status> <type> <jenkins url>` on each change. When it exits, report the result: 0 means Complete; 1 means Conflict, Failed, Rebase Conflict again, or a timeout, so give the user the Jenkins link it printed; 2 means the Firefox session expired, so ask the user to sign in again (as in "Finding the Fix on Patcher") and rerun `--wait`.
 
 ## Finding the Fix on Patcher
 
@@ -226,7 +234,7 @@ The script reads patcher.liferay.com's session cookies from Firefox (Windows Fir
 2. Ask the user (AskUserQuestion) to sign in to patcher.liferay.com in Firefox and to wait about 15 seconds after signing in, so Firefox writes its session to disk, then to confirm. Do not ask for their password or cookies.
 3. Run the script again. If it still exits with 2, say so and ask again; do not loop on your own.
 
-Only read from patcher.liferay.com, except for step 9, where the user saves the conflict fix's edit form themselves after agreeing to it. Never create, rebase or comment on a fix or build there. Name the conflict fix id and the source fix (id, project version, type) in the report.
+Only read from patcher.liferay.com, except for step 9, which submits the conflict fix's edit form once the user agrees to it. Never create, rebase or comment on a fix or build there. Name the conflict fix id and the source fix (id, project version, type) in the report.
 
 ## Resolving Conflicts
 
@@ -242,7 +250,7 @@ Only read from patcher.liferay.com, except for step 9, where the user saves the 
 
 - `scripts/deploy_tasks.sh <base> [<head>]`: prints the `:apps:<module_path>:deploy` tasks for every non-test module touched in the range, for `blade gw`.
 - `scripts/setup_build.sh [<repo root>]`: sets `baseline.jar.report.level=off` in `build.${USER}.properties` and the current `.gradle/gradle.properties`. It also removes the `systemProp.repository.private.*` entries from `build-common.xml` (marked `skip-worktree`) and from `.gradle/gradle.properties`.
-- `scripts/patcher_fix.py <TICKET>[,<TICKET>...] [<project version>]`: lists a ticket's fixes on patcher.liferay.com with each Rebase fix's source, and prints `SOURCE fix-pack-fix-<id> <base tag> <conflict fix id>` for the Rebase Conflict fix on that version, or `NO_CONFLICT ...` when there is none. With `--edit-url <conflict fix id> <branch> <git remote url>`, prints that fix's edit form URL with the branch and remote filled in (changes nothing). Exits with 2 when the user must sign in to patcher.liferay.com in Firefox.
+- `scripts/patcher_fix.py <TICKET>[,<TICKET>...] [<project version>]`: lists a ticket's fixes on patcher.liferay.com with each Rebase fix's source, and prints `SOURCE fix-pack-fix-<id> <base tag> <conflict fix id>` for the Rebase Conflict fix on that version, or `NO_CONFLICT ...` when there is none. With `--submit [--dry-run] <conflict fix id> <branch> <git remote url>`, updates the conflict fix's Committish and Git Remote URL as its edit form does (`--dry-run` only prints the form). With `--wait <conflict fix id> [<interval> [<timeout>]]`, polls that fix until it is Complete (exit 0) or ends in Conflict, Failed or Rebase Conflict, or times out (exit 1). Exits with 2 when the user must sign in to patcher.liferay.com in Firefox.
 - `scripts/firefox_cookies.py`: reads a site's cookies from Firefox's `cookies.sqlite` and session store without writing to the profile (copied from `okr-cloud-health-index`); used by `patcher_fix.py`.
 - `scripts/start_branch.sh <TICKET> <release tag>`: creates (or switches to) the branch `<TICKET>-<release tag>` at that tag, fetching the tag from `upstream` if needed, and prints `BRANCH <branch> <tag> <tag commit>`. Never moves an existing branch. Exits with 2 on tracked changes and 3 when the existing branch does not contain the tag.
 - `scripts/fork_remote.sh`: prints `<remote> <push url>` for the remote that is the user's fork of liferay-portal-ee (not `liferay/`); exits with 1 when there is none or more than one.
