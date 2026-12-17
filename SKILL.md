@@ -101,7 +101,7 @@ Then line the series up with the tag (Hard Rule 4), within Hard Rules 1–3:
 
 ### 4. Regenerate Service Builder output
 
-First pick the JDK (see "Picking the JDK" below); every `gradlew`, `ant` and `blade gw` command in this step and the next runs with it. Then make sure the portal tools and core snapshots match the branch (see "Portal snapshots" in step 6) before running `buildService`.
+First pick the JDK (see "Picking the JDK" below); every `gradlew`, `ant` and `blade gw` command in this step and the next runs with it. Then run `"$SKILL_DIR/scripts/setup_build.sh"` (see step 6) so that `build.${USER}.properties` sets `baseline.jar.report.level=off` before any `ant` or Gradle command. Then make sure the portal tools and core snapshots match the branch (see "Portal snapshots" in step 6) before running `buildService`.
 
 Never carry generated code from the series into the target branch: the Service Builder templates differ between code lines (old license headers, reflection-based `_setServiceUtilService` versus `setService`). In the series, after the commits that change `service.xml` and the `*ServiceImpl` classes, replace the "Build Service" patch with a fresh run:
 
@@ -131,7 +131,7 @@ Fix a problem in the commit that introduced it: `git reset --hard <that commit>`
 
 ### 6. Compile
 
-First, always run `"$SKILL_DIR/scripts/setup_build.sh"` from the repository root, without asking. It makes sure `build.${USER}.properties` at the root sets `baseline.jar.report.level=off`; it adds only that key and keeps the file's other lines. It also sets the same value in `.gradle/gradle.properties`, which only the next `ant` run regenerates from the build properties. The backport adds API to old packages without version bumps (Hard Rule 2), and the baseline report would flag that.
+First, always run `"$SKILL_DIR/scripts/setup_build.sh"` from the repository root, without asking, before the first `ant` or Gradle command of the run (in step 4 if the series needs Service Builder, otherwise here); never run `ant` in a worktree before it. It creates `build.${USER}.properties` when the file does not exist. It makes sure `build.${USER}.properties` at the root sets `baseline.jar.report.level=off`; it adds only that key and keeps the file's other lines. It also sets the same value in `.gradle/gradle.properties`, which only the next `ant` run regenerates from the build properties. The backport adds API to old packages without version bumps (Hard Rule 2), and the baseline report would flag that.
 
 #### Portal snapshots
 
@@ -144,8 +144,9 @@ Modules compile against the portal core jars (`portal-kernel`, `portal-impl`, `u
 It prints `OK`, or `NEEDED` with the reasons: `tools/sdk` was never set up, there is no `portal-kernel` snapshot for this portal version, or the installed snapshots were built (the `Git-SHA` in their manifest) from a commit whose portal core differs from `HEAD`'s, because the series changes the core or they were built on another branch. When it says `NEEDED`, run, without asking, in the background (it takes many minutes):
 
 ```bash
+"$SKILL_DIR/scripts/setup_build.sh"     # before ant: build.${USER}.properties with baseline.jar.report.level=off
 JAVA_HOME=<jdk> PATH=<jdk>/bin:$PATH ant setup-sdk compile install-portal-snapshots
-"$SKILL_DIR/scripts/setup_build.sh"
+"$SKILL_DIR/scripts/setup_build.sh"     # after ant: it regenerated .gradle/gradle.properties
 ```
 
 then run `portal_snapshots.sh` again; it should say `OK`. If the series later changes the core again (a fix in step 5), repeat. When `ant setup-profile-dxp` is needed too, run it before these targets.
@@ -161,7 +162,7 @@ JAVA_HOME=<jdk> PATH=<jdk>/bin:$PATH blade gw $("$SKILL_DIR/scripts/deploy_tasks
 
 `<jdk>` is the `JAVA_HOME` that `java_home.sh` printed (see "Picking the JDK"); prefix `ant setup-profile-dxp` with it too.
 
-Modules under `modules/dxp/apps/` (for example `portal-workflow-kaleo-forms-web`, `portal-workflow-kaleo-designer-web`) are `:dxp:apps:<module_path>:deploy`, and they exist in Gradle only under the DXP profile. When the series touches one, run `ant setup-profile-dxp` from the repository root once first (it writes `build.profile-dxp.properties`); without it Gradle says `Project 'dxp' not found`. `deploy_tasks.sh` already emits the `:dxp:apps:` form.
+Modules under `modules/dxp/apps/` (for example `portal-workflow-kaleo-forms-web`, `portal-workflow-kaleo-designer-web`) are `:dxp:apps:<module_path>:deploy`, and they exist in Gradle only under the DXP profile. When the series touches one, run `ant setup-profile-dxp` from the repository root once first, after `setup_build.sh` (it writes `build.profile-dxp.properties`); without it Gradle says `Project 'dxp' not found`. `deploy_tasks.sh` already emits the `:dxp:apps:` form.
 
 Every `ant` run regenerates `.gradle/gradle.properties`. The `update-gradle-properties` macro in `build-common.xml` writes `systemProp.repository.private.{password,url,username}` into it. After `ant setup-profile-dxp`, whose fetched `working.dir.properties` has no private repository, those values are unresolved `${working.dir...}` placeholders, and every build fails with `Authentication scheme 'basic'(BasicAuthentication) is not supported by protocol 'file'`.
 
