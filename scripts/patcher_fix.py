@@ -19,14 +19,18 @@ or, when there is no Rebase Conflict fix but an Auto Fix (type Auto Fix: patcher
 master onto the release tag, so there is no source fix and no fix-pack-fix tag) on that project version ended in Failed
 or Conflict, preceded by AUTO_FIX_URL (that fix on patcher.liferay.com):
   AUTO_FIX <tickets> <project version> <auto fix id>
-or, when neither (on that project version):
+or, when there is neither but a fix of another type (usually Patch: someone's own branch, named by its Committish and
+Git Remote URL) on that project version ended in Failed or Conflict, preceded by FAILED_FIX_URL (that fix on
+patcher.liferay.com) and FAILED_FIX_SOURCE <git remote url> <committish> (the branch patcher failed to build):
+  FAILED_FIX <tickets> <project version> <failed fix id>
+or, when none of these (on that project version):
   NO_CONFLICT there is no rebase conflict for <tickets> [on <version>][: fix <id> (...) is already Complete on <version>]
 
 With --submit, updates the conflict fix on patcher.liferay.com the way its edit form's Update button does: it reads the
 form, keeps every value it has (product, project version, fix name, workaround), sets Committish to the branch and Git
 Remote URL to the fork, turns Auto Fix off, and posts it. --dry-run prints the form instead of posting it. Refuses
-(exit 1) when the fix is neither in status Rebase Conflict nor a Failed or Conflict Auto Fix, or when the form does not
-have the fields it expects.
+(exit 1) when the fix is neither in status Rebase Conflict nor a Failed or Conflict Auto Fix or Patch, or when the form
+does not have the fields it expects.
 
 With --wait, polls the conflict fix (it keeps its fix id when it is updated; its type becomes Patch) every interval
 (default 60 s) until patcher finishes with it: exit 0 when it is Complete, 1 when it ends in Conflict, Failed or
@@ -58,6 +62,7 @@ EXIT_LOGIN_REQUIRED = 2
 NS = '_1_WAR_osbpatcherportlet_'
 
 AUTO_FIX_FAILED = ('Conflict', 'Failed')
+FIX_FAILED = AUTO_FIX_FAILED
 
 STATUS_LABELS = {'100': 'Complete', '101': 'Adding', '102': 'Conflict', '103': 'Failed', '111': 'Rebase Conflict', '112': 'Rebasing'}
 TYPE_LABELS = {'0': 'Patch', '1': 'Workaround', '2': 'Generated', '3': 'Excluded', '4': 'Fix Pack', '5': 'Generated Private Public', '6': 'Rebase', '7': 'Auto Fix'}
@@ -193,7 +198,7 @@ def submit_fix(fix_id, committish, git_remote_url, dry_run):
 	print(describe(fix))
 
 	if not is_conflict(fix):
-		print(f"fix {fix_id} is a {fix['status']} {fix['type']} fix, neither Rebase Conflict nor a failed Auto Fix; not updating it", file=sys.stderr)
+		print(f"fix {fix_id} is a {fix['status']} {fix['type']} fix, neither Rebase Conflict nor a failed Auto Fix or Patch; not updating it", file=sys.stderr)
 		sys.exit(1)
 
 	action, fields = edit_form_fields(cookies, fix_id)
@@ -240,7 +245,7 @@ def submit_fix(fix_id, committish, git_remote_url, dry_run):
 	sys.exit(1)
 
 def is_conflict(fix):
-	return fix['status'] == 'Rebase Conflict' or (fix['type'] == 'Auto Fix' and fix['status'] in AUTO_FIX_FAILED)
+	return fix['status'] == 'Rebase Conflict' or (fix['type'] in ('Auto Fix', 'Patch') and fix['status'] in FIX_FAILED)
 
 def wait_fix(fix_id, interval, timeout):
 	started = False
@@ -332,6 +337,7 @@ def main():
 
 	answers = []
 	auto_fixes = []
+	failed_fixes = []
 
 	for fix in sorted(fixes, key=lambda fix: int(fix['id'])):
 		print(describe(fix))
@@ -339,6 +345,10 @@ def main():
 		if fix['type'] == 'Auto Fix' and fix['status'] in AUTO_FIX_FAILED and \
 				(project_version is None or fix['projectVersion'] == project_version):
 			auto_fixes.append(fix)
+
+		if fix['type'] not in ('Auto Fix', 'Rebase') and fix['status'] in FIX_FAILED and \
+				(project_version is None or fix['projectVersion'] == project_version):
+			failed_fixes.append(fix)
 
 		if fix['type'] != 'Rebase':
 			continue
@@ -367,6 +377,25 @@ def main():
 
 		for fix in auto_fixes:
 			print(f"    auto fix {fix['id']} ({fix_url(fix['id'])}) on {fix['projectVersion']}: {fix['status']}")
+	elif not answers and len(failed_fixes) == 1:
+		fix = failed_fixes[0]
+		action, fields = edit_form_fields(cookies, fix['id'])
+		fields = fields or {}
+		committish = fields.get(NS + 'committish', '')
+		git_remote_url = fields.get(NS + 'gitRemoteURL', '')
+		print(f"FAILED_FIX_URL {fix_url(fix['id'])}")
+
+		if committish and git_remote_url:
+			print(f'FAILED_FIX_SOURCE {git_remote_url} {committish}')
+		else:
+			print(f"FAILED_FIX_SOURCE - -   (fix {fix['id']} names no Committish or Git Remote URL; ask the user where its commits are)")
+
+		print(f"FAILED_FIX {','.join(tickets)} {fix['projectVersion']} {fix['id']}")
+	elif not answers and failed_fixes:
+		print('more than one failed fix matches; pick one:')
+
+		for fix in failed_fixes:
+			print(f"    {fix['type'].lower()} fix {fix['id']} ({fix_url(fix['id'])}) on {fix['projectVersion']}: {fix['status']}")
 	elif not answers:
 		where = f' on {project_version}' if project_version else ''
 		complete = [fix for fix in fixes if fix['status'] == 'Complete' and (project_version is None or fix['projectVersion'] == project_version)]
