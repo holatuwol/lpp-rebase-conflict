@@ -7,7 +7,13 @@
 #   baseline.jar.report.level=off (adds or rewrites only that key; keeps any
 #   other lines). A backport adds API to old packages without version bumps,
 #   and the baseline report would otherwise flag them.
-# - Applies the same value to .gradle/gradle.properties when it exists, since
+# - Ensures it also sets jsp.precompile=off, which ant writes into
+#   .gradle/gradle.properties as compile.jsp.include=false. With it on, the
+#   generateJSPJava task of every taglib module a deploy depends on compiles
+#   JSPs against the bundle's portal jars, and fails with "Unable to find
+#   <bundle>/webapps/ROOT/WEB-INF/lib/util-taglib.jar" when the portal was
+#   never deployed to the bundle.
+# - Applies the same values to .gradle/gradle.properties when it exists, since
 #   that file is only regenerated from build properties by the next ant run.
 # - Removes the three <entry key="systemProp.repository.private.*"> lines from
 #   build-common.xml, so no ant run writes them into .gradle/gradle.properties
@@ -50,6 +56,9 @@ set_key() {
 set_key "$user_properties" baseline.jar.report.level off
 echo "build.${USER}.properties: baseline.jar.report.level=off"
 
+set_key "$user_properties" jsp.precompile off
+echo "build.${USER}.properties: jsp.precompile=off"
+
 private_entry_pattern='<entry key="systemProp\.repository\.private\.\(password\|url\|username\)"'
 
 lpd_2443_commit="$(git -C "$root" log -1 --format='%h %s' -E --grep='(^|[^0-9])LPD-2443([^0-9]|$)' HEAD)"
@@ -72,6 +81,9 @@ fi
 if [ -f "$gradle_properties" ]; then
 	set_key "$gradle_properties" baseline.jar.report.level off
 	echo ".gradle/gradle.properties: baseline.jar.report.level=off"
+
+	set_key "$gradle_properties" compile.jsp.include false
+	echo ".gradle/gradle.properties: compile.jsp.include=false"
 
 	if [ -z "$lpd_2443_commit" ] &&
 	   grep -q '^systemProp\.repository\.private\.' "$gradle_properties"; then

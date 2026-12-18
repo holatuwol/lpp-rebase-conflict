@@ -1,11 +1,11 @@
 ---
 name: lpp-rebase-conflict
-description: Rebase a series of git format-patch files (NNNN-*.patch, usually a fix backported from master or a newer release) onto an older Liferay DXP release branch such as LPE-12345-7.4.13-u92, resolving every conflict so the patches apply cleanly with plain `git am`, matching the code a later release tag already ships for the same ticket, never deleting public API, never touching packageinfo or bnd.bnd versions, regenerating Service Builder output on the target branch, compiling every touched module with `blade gw :apps:<module>:deploy`, and rewriting the .patch files in place. Use when the user asks to fix the conflicts in .patch files, backport or port patches to an older update (u92, u102, ...), make a patch series apply to a hotfix branch, or compare such a backport with what a later update (for example 7.4.13-u125) did, or names a `fix-pack-fix-<id>` whose patches should be applied to the branch (that name is a tag on the `upstream` remote, not a local file), or reports a Rebase Conflict on patcher.liferay.com for a ticket and version (the fix to rebase is then looked up on patcher.liferay.com, which needs the user to be signed in there in Firefox; the resolved commits are left on a new <TICKET>-<version> branch, and after asking, it pushes that branch to the user's liferay-portal-ee fork, updates the conflict fix on patcher.liferay.com to build from it, and watches the fix until patcher finishes).
+description: Rebase a series of git format-patch files (NNNN-*.patch, usually a fix backported from master or a newer release) onto an older Liferay DXP release branch such as LPE-12345-7.4.13-u92, resolving every conflict so the patches apply cleanly with plain `git am`, matching the code a later release tag already ships for the same ticket, never deleting public API, never touching packageinfo or bnd.bnd versions, regenerating Service Builder output on the target branch, compiling every touched module with `blade gw :apps:<module>:deploy`, and rewriting the .patch files in place. Use when the user asks to fix the conflicts in .patch files, backport or port patches to an older update (u92, u102, ...), make a patch series apply to a hotfix branch, or compare such a backport with what a later update (for example 7.4.13-u125) did, or names a `fix-pack-fix-<id>` whose patches should be applied to the branch (that name is a tag on the `upstream` remote, not a local file), or reports a Rebase Conflict or a failed Auto Fix on patcher.liferay.com for a ticket and version (an Auto Fix brings the ticket's commits back from master, or from the quarterly release-YYYY.qN branch when that branch already has a backport; the fix to rebase is then looked up on patcher.liferay.com, which needs the user to be signed in there in Firefox, as Jira on liferay.atlassian.net does when the Auto Fix ticket's code is under a linked engineering ticket; the resolved commits are left on a new <TICKET>-<version> branch, and after asking, it pushes that branch to the user's liferay-portal-ee fork, updates the conflict fix on patcher.liferay.com to build from it, and watches the fix until patcher finishes).
 ---
 
 # Rebase a Patch Series Onto an Older Release Branch
 
-The worktree is checked out on a target branch (for example `LPE-17943-7.4.13-u92`) whose base is a release commit. Its root holds a numbered `git format-patch` series (`0001-TICKET-....patch` …), ignored by `.gitignore` (`/*.patch`). When the user names the series as `fix-pack-fix-<id>` instead, the series is not on disk yet: it comes from that tag on the `upstream` remote (step 1). When neither is given, the series is the fix that patcher.liferay.com tried to rebase onto the target version and failed with a Rebase Conflict; step 1 looks it up. The patches were made against another code line and conflict with this one. The job: resolve the conflicts on a throwaway branch, line the result up with what Liferay shipped later for the same ticket, compile it, and rewrite the `.patch` files so they apply cleanly to the target branch with plain `git am`.
+The worktree is checked out on a target branch (for example `LPE-17943-7.4.13-u92`) whose base is a release commit. Its root holds a numbered `git format-patch` series (`0001-TICKET-....patch` …), ignored by `.gitignore` (`/*.patch`). When the user names the series as `fix-pack-fix-<id>` instead, the series is not on disk yet: it comes from that tag on the `upstream` remote (step 1). When neither is given, the series is the fix that patcher.liferay.com tried to rebase onto the target version and failed with a Rebase Conflict, or the ticket's commits that a failed Auto Fix tried to bring back from master; step 1 looks it up (see "Failed Auto Fix" below). The patches were made against another code line and conflict with this one. The job: resolve the conflicts on a throwaway branch, line the result up with what Liferay shipped later for the same ticket, compile it, and rewrite the `.patch` files so they apply cleanly to the target branch with plain `git am`.
 
 `SKILL_DIR` below is the folder that holds this file (`~/.claude/skills/lpp-rebase-conflict`).
 
@@ -13,7 +13,7 @@ The worktree is checked out on a target branch (for example `LPE-17943-7.4.13-u9
 
 1. **Never delete public API in an older version.** When a patch removes a public method (from an interface, a `*Util` class, a service), keep the method and add the new one beside it. Removing API is acceptable in master; it is not in a backport.
 2. **Never update `packageinfo` or `bnd.bnd` versions**, even when new methods are added, and even when the later release tag bumped them. If a build step rewrites them (Service Builder, baseline), revert those files.
-3. **Backports touch no test files at all.** Drop every change under `src/test/` and `src/testIntegration/`, including changes the original series already makes, and port no tests from the later release tag or anywhere else. The simplest way is to apply the series with `git am -3 --exclude='*/src/test/*' --exclude='*/src/testIntegration/*'`; check afterwards with `git diff --name-only <base> HEAD | grep src/test`. If dropping a test change leaves an existing test out of step with the code (for example a unit test that still mocks the method the code no longer calls), say so in the report; do not fix the test.
+3. **Backports touch no test files at all.** Drop every change under `src/test/` and `src/testIntegration/` (and under `portal-*/test/` in the core), including changes the original series already makes, and port no tests from the later release tag or anywhere else. The simplest way is to apply the series with `git am -3 --exclude='*/src/test/*' --exclude='*/src/testIntegration/*' --exclude='portal-*/test/*'`; check afterwards with `git diff --name-only <base> HEAD | grep -E 'src/test|^portal-[^/]+/test/'`. The core's tests live outside `src/`, under `portal-kernel/test/unit/`, `portal-impl/test/integration/` and so on, which the last `--exclude` covers. If dropping a test change leaves an existing test out of step with the code (for example a unit test that still mocks the method the code no longer calls), say so in the report; do not fix the test.
 4. **Match the later release tag** (step 3) where the series and the tag differ in behaviour: the tag is what Liferay shipped and reviewed. Do not keep a behaviour the tag does not have just because an old patch carried it.
 5. **Never run `git am`, `cherry-pick` or `reset` on the user's branch.** Work on a temporary branch made from the base commit; delete every temporary branch at the end and leave the user's branch exactly where it was. Check `git log -1` and `git status` at the end. The one exception: when `start_branch.sh` put the worktree on `<TICKET>-<version>` for this request (a patcher rebase conflict), step 7 fast-forwards that branch to the verified result, so the resolved commits stay on it.
 6. **Never push or change anything on patcher.liferay.com without asking.** Step 9 asks the user first, every time, even after an earlier approval in the same conversation.
@@ -24,8 +24,8 @@ The worktree is checked out on a target branch (for example `LPE-17943-7.4.13-u9
 ### 1. Take stock
 
 - `git status`, current branch, `git log -1` (the base commit: the release commit under the branch tip; usually the tip itself).
-- If there are no `.patch` files in the root and the user named no `fix-pack-fix-<id>`, or the user mentions a patcher Rebase Conflict, find the fix to rebase on patcher.liferay.com (see "Finding the Fix on Patcher" below). It gives a `fix-pack-fix-<id>` and the release tag that fix was made on. Tell the user straight away which fix was rebased and where to check it by hand: the `SOURCE_URL` (the original fix on patcher.liferay.com), the `SOURCE_COMPARE` link (its commits on GitHub) and the `CONFLICT_URL` (the Rebase Conflict fix), as clickable links, before starting the rebase. If it reports `NO_CONFLICT`, stop there (see that section).
-- When the user names a ticket and a target version (for example "the LPE-18145 rebase conflict on 7.4.13-u92") and the lookup did not stop, put the worktree on the branch `<TICKET>-<version>` starting at the release tag `<version>`, without asking:
+- If there are no `.patch` files in the root and the user named no `fix-pack-fix-<id>`, or the user mentions a patcher Rebase Conflict or Auto Fix, find the fix to rebase on patcher.liferay.com (see "Finding the Fix on Patcher" below). It gives a `fix-pack-fix-<id>` and the release tag that fix was made on, or `AUTO_FIX` for a failed Auto Fix, whose series comes from master or the release branch instead (see "Failed Auto Fix"). Tell the user straight away which fix was rebased and where to check it by hand: the `SOURCE_URL` (the original fix on patcher.liferay.com), the `SOURCE_COMPARE` link (its commits on GitHub) and the `CONFLICT_URL` (the Rebase Conflict fix), as clickable links, before starting the rebase. If it reports `NO_CONFLICT`, stop there (see that section).
+- When the user names a ticket and a target version (for example "the LPE-18145 rebase conflict on 7.4.13-u92") and the lookup did not stop (always the ticket the patcher fix is for, such as `LPE-18953`, even when its code comes from another ticket such as `LPD-107169`), put the worktree on the branch `<TICKET>-<version>` starting at the release tag `<version>`, without asking:
 
   ```bash
   "$SKILL_DIR/scripts/start_branch.sh" <TICKET> <version>
@@ -50,11 +50,31 @@ The worktree is checked out on a target branch (for example `LPE-17943-7.4.13-u9
 - Back up the originals: `cp 00*.patch <scratchpad>/orig/`.
 - Note the ticket key from the subjects (`LPD-16334`).
 
+#### Failed Auto Fix
+
+An Auto Fix (type Auto Fix on patcher.liferay.com) has no source fix, no Committish and no Git Remote URL: patcher cherry-picks the commits that name the ticket from master onto the release tag, and the fix ends in Failed (or Conflict) when they do not apply. So there is no `fix-pack-fix-<id>` tag. Build the series from the ticket's commits instead:
+
+1. Work out which ticket the commits carry. A customer ticket (`LPE-18953`) is usually fixed under an engineering ticket (`LPD-107169`), and its key appears in no commit. Unless the user already said which ticket it corresponds to, look up the patcher ticket's links in Jira, without asking:
+
+   ```bash
+   python3 -I "$SKILL_DIR/scripts/jira_links.py" <TICKET>
+   ```
+
+   It reads liferay.atlassian.net with the Jira session from Firefox and prints each linked issue (`LINK <key> [<link type>] <status>: <summary>`), then `CODE_TICKETS <key>,...` for the linked engineering tickets (any project but LPE, LPP and LRP). Check each of them with `ticket_commits.sh` (point 2, without an output dir first) and keep those that have commits; when several do and their summaries do not make it plain that all belong to the fix, show the user the `LINK` lines and ask which to use. When it exits with 2, the Firefox session is missing or expired: open `https://liferay.atlassian.net` in Firefox (`wslbrowser` under WSL, `xdg-open` elsewhere, in the background), ask the user (AskUserQuestion) to sign in and wait about 15 seconds, then run it again once; do not loop. Only when it prints `NO_CODE_TICKETS`, none of the linked tickets has commits, or the user cannot sign in, ask the user (AskUserQuestion) which ticket or tickets hold the code; do not guess from similar commit subjects. Jira is read only: never comment on, link or change a ticket. Customer tickets are often security reports: keep their summaries in the conversation and out of commit messages, patches and anything posted.
+2. Write the series into the worktree root:
+
+   ```bash
+   "$SKILL_DIR/scripts/ticket_commits.sh" <code ticket>[,<code ticket>...] <version> .
+   ```
+
+   For a quarterly version (`2025.q1.17`) it first checks whether `upstream` has the release branch `release-<YYYY.qN>` (`release-2025.q1`). When that branch has commits for the ticket that the tag lacks, they are the series: they are the backport someone already made for that code line, often with "For backports only" commits that keep public API that master removed (Hard Rule 1), and the later tags of the same quarter ship them. Only when the branch does not exist or has no such commits does it take the commits from `master`. 7.4.13 updates have no release branch, so it goes straight to `master`. It skips commits whose subject the tag already has, prints `SERIES <ref> <count>`, and exits with 1 (`NO_COMMITS`) when neither place has a commit; then ask the user, as in point 1.
+3. Tell the user which ref the series came from, with the `AUTO_FIX_URL` link, then go on with step 2. The `<base>` is the release tag `<version>`. In the report, list the commits on the other ref that the series left out (for example master commits the release branch did not take); do not add them.
+
 ### 2. Apply on a temporary branch with 3-way merges
 
 ```bash
 git switch -c tmp-<ticket>-rebase <base>
-git am -3 --exclude='*/src/test/*' --exclude='*/src/testIntegration/*' 00*.patch
+git am -3 --exclude='*/src/test/*' --exclude='*/src/testIntegration/*' --exclude='portal-*/test/*' 00*.patch
 ```
 
 `-3` matters: it uses the blob ids in the patches to rebuild the base and detects renames, so a patch against `portal-kernel/.../WorkflowDefinitionManager.java` lands on the class's new home (`modules/apps/portal-workflow/portal-workflow-api/.../manager/WorkflowDefinitionManager.java`). When rename detection fails for a file that moved (modify/delete conflict on the old path), `git rm` the resurrected old file and apply that hunk by hand to the new location.
@@ -66,11 +86,12 @@ Resolve each stop, then `git add` and `GIT_EDITOR=true git am --continue`. Resol
 Find the release tags and branches that already carry the ticket:
 
 ```bash
-git tag -l '7.4.13-u*' | sort -V | tail
+git tag -l '7.4.13-u*' | sort -V | tail          # 7.4.13 updates
+git tag -l '<YYYY.qN>.*' | sort -V | tail        # quarterly releases, for example 2025.q1.*
 git log --oneline --grep=<TICKET> <later-tag> --not <base>
 ```
 
-Pick the oldest later tag that has the whole ticket (for example `7.4.13-u125` for a `u92` backport). Then:
+Pick the oldest later tag that has the whole ticket (for example `7.4.13-u125` for a `u92` backport, or `2025.q1.30` for a `2025.q1.17` one). For a quarterly version, also check whether the release branch `release-<YYYY.qN>` exists on `upstream` (`git ls-remote --heads upstream release-<YYYY.qN>`); if it does, fetch it (`git fetch --no-tags upstream +refs/heads/release-<YYYY.qN>:refs/remotes/upstream/release-<YYYY.qN>`) and look for the ticket there too. It may carry the backport before any tag ships it, and it is the closest reviewed code for that line: when no later tag has the ticket yet, line the series up with the release branch instead. Then:
 
 - List its commits for the ticket and the files each touches (`git show --stat`).
 - Find prerequisite tickets on the same files that the target branch lacks: `git log --oneline <base>..<later-tag> -- <file>` for each key file. These explain renames and moved code (for example `LPS-197317` renamed `WorkflowDefinitionModelResourcePermission` to `KaleoDefinitionModelResourcePermission` and retargeted its headless consumer; `LPD-15433` created the remote `KaleoDefinitionService`).
@@ -131,7 +152,7 @@ Fix a problem in the commit that introduced it: `git reset --hard <that commit>`
 
 ### 6. Compile
 
-First, always run `"$SKILL_DIR/scripts/setup_build.sh"` from the repository root, without asking, before the first `ant` or Gradle command of the run (in step 4 if the series needs Service Builder, otherwise here); never run `ant` in a worktree before it. It creates `build.${USER}.properties` when the file does not exist. It makes sure `build.${USER}.properties` at the root sets `baseline.jar.report.level=off`; it adds only that key and keeps the file's other lines. It also sets the same value in `.gradle/gradle.properties`, which only the next `ant` run regenerates from the build properties. The backport adds API to old packages without version bumps (Hard Rule 2), and the baseline report would flag that.
+First, always run `"$SKILL_DIR/scripts/setup_build.sh"` from the repository root, without asking, before the first `ant` or Gradle command of the run (in step 4 if the series needs Service Builder, otherwise here); never run `ant` in a worktree before it. It creates `build.${USER}.properties` when the file does not exist. It makes sure `build.${USER}.properties` at the root sets `baseline.jar.report.level=off` and `jsp.precompile=off`; it adds only those keys and keeps the file's other lines. It also sets their values (`baseline.jar.report.level=off`, `compile.jsp.include=false`) in `.gradle/gradle.properties`, which only the next `ant` run regenerates from the build properties. The backport adds API to old packages without version bumps (Hard Rule 2), and the baseline report would flag that; JSP precompilation needs a bundle with the portal deployed (see Deploy).
 
 #### Portal snapshots
 
@@ -161,6 +182,8 @@ JAVA_HOME=<jdk> PATH=<jdk>/bin:$PATH blade gw $("$SKILL_DIR/scripts/deploy_tasks
 ```
 
 `<jdk>` is the `JAVA_HOME` that `java_home.sh` printed (see "Picking the JDK"); prefix `ant setup-profile-dxp` with it too.
+
+Many modules depend on taglib modules (`frontend-taglib-react`, `frontend-taglib-clay`, …) whose `generateJSPJava` task compiles JSPs against the bundle's portal jars, and fails with `Unable to find <bundle>/tomcat-<version>/webapps/ROOT/WEB-INF/lib/util-taglib.jar` when the portal was never deployed to the bundle. `setup_build.sh` prevents this by setting `jsp.precompile=off` in `build.${USER}.properties` (and `compile.jsp.include=false` in `.gradle/gradle.properties`, which ant writes from it). If a deploy still fails that way, run `setup_build.sh` again (an `ant` run since may have rewritten `.gradle/gradle.properties`) and retry; do not deploy the util jars or build the bundle (`ant all`, `ant deploy` at the root) for it, since other worktrees may share the bundle.
 
 Modules under `modules/dxp/apps/` (for example `portal-workflow-kaleo-forms-web`, `portal-workflow-kaleo-designer-web`) are `:dxp:apps:<module_path>:deploy`, and they exist in Gradle only under the DXP profile. When the series touches one, run `ant setup-profile-dxp` from the repository root once first, after `setup_build.sh` (it writes `build.profile-dxp.properties`); without it Gradle says `Project 'dxp' not found`. `deploy_tasks.sh` already emits the `:dxp:apps:` form.
 
@@ -207,7 +230,7 @@ Tell the user, per patch, what conflicted and how it was resolved. Then list sep
 
 ### 9. Push to the fork and update patcher (ask first)
 
-Only for a patcher rebase conflict, after the report, and only once the commits are on the `<TICKET>-<version>` branch. Find the user's fork of liferay-portal-ee (never `liferay/liferay-portal-ee`):
+Only for a patcher rebase conflict or failed Auto Fix, after the report, and only once the commits are on the `<TICKET>-<version>` branch. Find the user's fork of liferay-portal-ee (never `liferay/liferay-portal-ee`):
 
 ```bash
 "$SKILL_DIR/scripts/fork_remote.sh"     # prints: <remote> <push url>
@@ -234,9 +257,9 @@ python3 -I "$SKILL_DIR/scripts/patcher_fix.py" --submit <conflict fix id> <TICKE
 python3 -I "$SKILL_DIR/scripts/patcher_fix.py" --wait <conflict fix id>        # run in the background
 ```
 
-`--submit` posts what the form's Update button posts: it keeps the form's own values, sets Committish to the branch and Git Remote URL to the fork, and turns Auto Fix off. It refuses a fix that is no longer in Rebase Conflict and a form that lacks the fields it expects; then tell the user to update the fix in the browser instead. Submit once: if it fails, show the error and ask; never resubmit on your own.
+For a failed Auto Fix, the conflict fix id is the Auto Fix's id (from `AUTO_FIX`). `--submit` posts what the form's Update button posts: it keeps the form's own values, sets Committish to the branch and Git Remote URL to the fork, and turns Auto Fix off. It refuses a fix that is neither in Rebase Conflict nor a Failed or Conflict Auto Fix, and a form that lacks the fields it expects; then tell the user to update the fix in the browser instead. Submit once: if it fails, show the error and ask; never resubmit on your own.
 
-The fix keeps its fix id (its type becomes Patch). Run `--wait` with the Bash tool's `run_in_background`, so you are notified when it exits; do not poll it yourself. It checks the fix every 60 seconds for up to 2 hours and prints `STATUS <fix id> <status> <type> <jenkins url>` on each change. When it exits, report the result: 0 means Complete; 1 means Conflict, Failed, Rebase Conflict again, or a timeout, so give the user the Jenkins link it printed; 2 means the Firefox session expired, so ask the user to sign in again (as in "Finding the Fix on Patcher") and rerun `--wait`.
+The fix keeps its fix id (its type becomes Patch). Run `--wait` with the Bash tool's `run_in_background`, so you are notified when it exits; do not poll it yourself. It checks the fix every 60 seconds for up to 2 hours and prints `STATUS <fix id> <status> <type> <jenkins url>` on each change; it waits for the fix to leave the state it started in (a failed Auto Fix starts out Failed). When it exits, report the result: 0 means Complete; 1 means Conflict, Failed, Rebase Conflict again, or a timeout, so give the user the Jenkins link it printed; 2 means the Firefox session expired, so ask the user to sign in again (as in "Finding the Fix on Patcher") and rerun `--wait`.
 
 ## Finding the Fix on Patcher
 
@@ -251,7 +274,8 @@ python3 -I "$SKILL_DIR/scripts/patcher_fix.py" <TICKET>[,<TICKET>...] <project v
 It lists every fix whose content is exactly those tickets, with each Rebase fix's source, and ends with `SOURCE fix-pack-fix-<id> <base tag> <conflict fix id>` when exactly one Rebase Conflict fix on that version matches.
 
 - `NO_CONFLICT ...`: no fix for those tickets on that version has status Rebase Conflict. Tell the user there is no rebase conflict for the ticket on that version, quoting the line (it names the fix already Complete there, if any, and its git hash), and stop: do not pick another fix to rebase, fetch tags, or create branches. Go on only if the user then asks for something else, such as redoing the fix from a `fix-pack-fix-<id>` they name.
-- More than one Rebase Conflict fix: show the user the list and ask which one to resolve; do not guess.
+- `AUTO_FIX <tickets> <version> <auto fix id>`: there is no Rebase Conflict, but an Auto Fix on that version failed. Follow "Failed Auto Fix" in step 1, and name the Auto Fix with its `AUTO_FIX_URL` link.
+- More than one Rebase Conflict fix, or more than one failed Auto Fix: show the user the list and ask which one to resolve; do not guess.
 
 The script reads patcher.liferay.com's session cookies from Firefox (Windows Firefox through WSL, then Linux Firefox; `FIREFOX_PROFILE` picks one profile) and scrapes the `p_auth` token from the patching page. It exits with status 2 when Firefox has no valid session. Then:
 
@@ -290,11 +314,13 @@ When it exits with 1, there is no JDK of that version on the machine. Never buil
 ## Scripts
 
 - `scripts/deploy_tasks.sh <base> [<head>]`: prints the `:apps:<module_path>:deploy` tasks for every non-test module touched in the range, for `blade gw`.
-- `scripts/setup_build.sh [<repo root>]`: sets `baseline.jar.report.level=off` in `build.${USER}.properties` and the current `.gradle/gradle.properties`. It also removes the `systemProp.repository.private.*` entries from `build-common.xml` (marked `skip-worktree`) and from `.gradle/gradle.properties`.
+- `scripts/setup_build.sh [<repo root>]`: sets `baseline.jar.report.level=off` and `jsp.precompile=off` in `build.${USER}.properties`, and `baseline.jar.report.level=off` and `compile.jsp.include=false` in the current `.gradle/gradle.properties`. It also removes the `systemProp.repository.private.*` entries from `build-common.xml` (marked `skip-worktree`) and from `.gradle/gradle.properties`.
 - `scripts/java_home.sh [<repo root>]`: prints `REQUIRED <major> <file>` from `ant.build.javac.source` and `JAVA_HOME <path>` for a matching JDK on the machine; exits with 1 when there is none. With `--install <major> [<folder>]`, downloads the latest Zulu JDK of that version from Azul into the folder (default `~/.jdks`; SHA-256 checked) and prints its `JAVA_HOME`.
 - `scripts/portal_snapshots.sh [<head>]`: prints `OK`, or `NEEDED` with reasons, for whether `ant setup-sdk compile install-portal-snapshots` must run before Gradle builds: no `tools/sdk` jars, no `portal-kernel` snapshot for this version, or snapshots built from a commit whose portal core differs from `<head>`.
-- `scripts/patcher_fix.py <TICKET>[,<TICKET>...] [<project version>]`: lists a ticket's fixes on patcher.liferay.com with each Rebase fix's source, and prints `SOURCE fix-pack-fix-<id> <base tag> <conflict fix id>` for the Rebase Conflict fix on that version (after `SOURCE_URL`, `SOURCE_COMPARE` and `CONFLICT_URL` links to check by hand), or `NO_CONFLICT ...` when there is none. With `--submit [--dry-run] <conflict fix id> <branch> <git remote url>`, updates the conflict fix's Committish and Git Remote URL as its edit form does (`--dry-run` only prints the form). With `--wait <conflict fix id> [<interval> [<timeout>]]`, polls that fix until it is Complete (exit 0) or ends in Conflict, Failed or Rebase Conflict, or times out (exit 1). Exits with 2 when the user must sign in to patcher.liferay.com in Firefox.
-- `scripts/firefox_cookies.py`: reads a site's cookies from Firefox's `cookies.sqlite` and session store without writing to the profile (copied from `okr-cloud-health-index`); used by `patcher_fix.py`.
+- `scripts/patcher_fix.py <TICKET>[,<TICKET>...] [<project version>]`: lists a ticket's fixes on patcher.liferay.com with each Rebase fix's source, and prints `SOURCE fix-pack-fix-<id> <base tag> <conflict fix id>` for the Rebase Conflict fix on that version (after `SOURCE_URL`, `SOURCE_COMPARE` and `CONFLICT_URL` links to check by hand), `AUTO_FIX <tickets> <version> <auto fix id>` (after `AUTO_FIX_URL`) for a Failed or Conflict Auto Fix when there is no Rebase Conflict, or `NO_CONFLICT ...` when there is neither. With `--submit [--dry-run] <conflict fix id> <branch> <git remote url>`, updates the conflict fix's Committish and Git Remote URL as its edit form does (`--dry-run` only prints the form). With `--wait <conflict fix id> [<interval> [<timeout>]]`, polls that fix until it is Complete (exit 0) or ends in Conflict, Failed or Rebase Conflict, or times out (exit 1). Exits with 2 when the user must sign in to patcher.liferay.com in Firefox.
+- `scripts/jira_links.py <TICKET>`: prints the Jira issues linked to a ticket (`LINK ...`) and `CODE_TICKETS <key>,...` for the linked engineering tickets, reading liferay.atlassian.net with the Firefox session; `NO_CODE_TICKETS` (exit 1) when there are none, exit 2 when the user must sign in to Jira in Firefox.
+- `scripts/firefox_cookies.py`: reads a site's cookies from Firefox's `cookies.sqlite` and session store without writing to the profile (copied from `okr-cloud-health-index`); used by `patcher_fix.py` and `jira_links.py`.
 - `scripts/start_branch.sh <TICKET> <release tag>`: creates (or switches to) the branch `<TICKET>-<release tag>` at that tag, fetching the tag from `upstream` if needed, and prints `BRANCH <branch> <tag> <tag commit>`. Never moves an existing branch. Exits with 2 on tracked changes and 3 when the existing branch does not contain the tag.
 - `scripts/fork_remote.sh`: prints `<remote> <push url>` for the remote that is the user's fork of liferay-portal-ee (not `liferay/`); exits with 1 when there is none or more than one.
+- `scripts/ticket_commits.sh <TICKET>[,<TICKET>...] <base tag> [<output dir>]`: for a failed Auto Fix, lists the ticket's commits that the base tag lacks on `upstream/release-<YYYY.qN>` (when that branch exists) and otherwise on `upstream/master`, fetching both, and with an output dir writes them as a numbered series. Prints `SERIES <ref> <count>`, or `NO_COMMITS` (exit 1).
 - `scripts/verify_patches.sh <base> <expected-tree|-> <patch>...`: applies the series with plain `git am` on a throwaway branch, optionally compares the tree, and restores the current branch.
