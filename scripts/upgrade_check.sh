@@ -4,8 +4,9 @@
 # Looks for upgrade processes in a patch series: files under an upgrade/ or
 # verify/ package, upgrade step registrators, classes that extend
 # UpgradeProcess, schema changes (service.xml, *.sql, TABLE_SQL_CREATE), and
-# Release/schema version changes. Prints one "UPGRADE <patch> <reason>" line
-# per hit and exits with 1 when there is any, else prints NO_UPGRADES and
+# Release/schema version changes. Prints one "UPGRADE <patch> <commit> <reason>"
+# line per hit, <commit> being the full hash of the commit the patch was made
+# from (its "From <sha>" line; - when it has none), and exits with 1 when there is any, else prints NO_UPGRADES and
 # exits with 0.
 
 if [ $# -eq 0 ]; then
@@ -17,13 +18,15 @@ fi
 found=0
 
 report() {
-	echo "UPGRADE $1 $2"
+	echo "UPGRADE $1 $commit $2"
 
 	found=1
 }
 
 for patch in "$@"; do
 	name=$(basename "$patch")
+	commit=$(head -1 "$patch" | grep -oE '^From [0-9a-f]{40}' | awk '{print $2}')
+	commit=${commit:--}
 
 	while read -r file; do
 		case "$file" in

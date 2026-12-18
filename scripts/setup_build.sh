@@ -13,6 +13,8 @@
 #   JSPs against the bundle's portal jars, and fails with "Unable to find
 #   <bundle>/webapps/ROOT/WEB-INF/lib/util-taglib.jar" when the portal was
 #   never deployed to the bundle.
+# - Restores portal-kernel's ReleaseInfo.java when ant left its release info
+#   tokens replaced (a portal-kernel compile that did not finish).
 # - Applies the same values to .gradle/gradle.properties when it exists, since
 #   that file is only regenerated from build properties by the next ant run.
 # - Removes the three <entry key="systemProp.repository.private.*"> lines from
@@ -91,4 +93,21 @@ if [ -f "$gradle_properties" ]; then
 		sed -i '/^systemProp\.repository\.private\./d' "$gradle_properties"
 		echo ".gradle/gradle.properties: removed systemProp.repository.private.* (backup: .gradle/gradle.properties.bak)"
 	fi
+fi
+
+# portal-kernel's compile target writes the release info into ReleaseInfo.java
+# (replace-release-info-tokens) and copies the original back only when the
+# compile succeeds, so an interrupted or failed run leaves the substituted file
+# behind. Put it back when the only difference is that substitution, so it
+# never ends up in a commit or a patch.
+release_info="portal-kernel/src/com/liferay/portal/kernel/util/ReleaseInfo.java"
+
+if [ -f "$root/$release_info" ] &&
+   ! git -C "$root" diff --quiet -- "$release_info" &&
+   git -C "$root" show "HEAD:$release_info" 2>/dev/null | grep -q '@release\.info\.version@' &&
+   ! grep -q '@release\.info\.version@' "$root/$release_info" &&
+   [ -z "$(git -C "$root" diff -U0 -- "$release_info" | grep -E '^[-+][^-+]' | grep -vE '^[-+][[:space:]]*(private static final String _[A-Z_]+ =|"[^"]*";$)')" ]; then
+
+	git -C "$root" checkout -q -- "$release_info"
+	echo "$release_info: restored (ant had left the release info tokens replaced)"
 fi
