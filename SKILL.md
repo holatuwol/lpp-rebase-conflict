@@ -18,6 +18,7 @@ The worktree is checked out on a target branch (for example `LPE-17943-7.4.13-u9
 5. **Never run `git am`, `cherry-pick` or `reset` on the user's branch.** Work on a temporary branch made from the base commit; delete every temporary branch at the end and leave the user's branch exactly where it was. Check `git log -1` and `git status` at the end. The one exception: when `start_branch.sh` put the worktree on `<TICKET>-<version>` for this request (a patcher rebase conflict), step 7 fast-forwards that branch to the verified result, so the resolved commits stay on it.
 6. **Never push or change anything on patcher.liferay.com without asking.** Step 9 asks the user first, every time, even after an earlier approval in the same conversation.
 7. **Keep the file names of the series** unless a patch becomes empty, in which case drop it and renumber the rest (`git format-patch` does this; remove the old files first).
+8. **Never fix a series that contains an upgrade process.** Before applying anything, run `"$SKILL_DIR/scripts/upgrade_check.sh" 00*.patch` (step 1). When it prints any `UPGRADE` line (an upgrade step or registrator, an `UpgradeProcess`, a `verify` class, a `service.xml`, SQL or schema-version change), do not rebase, resolve, compile, push or update patcher for that ticket: stop, warn the user with the `UPGRADE` lines and the patches they come from, and leave the ticket's branch with no commits. An upgrade's schema version must fit the target code line's upgrade path, which a backport cannot decide on its own. Go on with that ticket only if the user then says how to handle the upgrade. When several tickets are being fixed, run the check on every series first and carry on with the others.
 
 ## Steps
 
@@ -49,6 +50,7 @@ The worktree is checked out on a target branch (for example `LPE-17943-7.4.13-u9
 - `ls *.patch`; for each, its `Subject` and `diff --git` lines.
 - Back up the originals: `cp 00*.patch <scratchpad>/orig/`.
 - Note the ticket key from the subjects (`LPD-16334`).
+- Check for upgrade processes before step 2 (Hard Rule 8): `"$SKILL_DIR/scripts/upgrade_check.sh" 00*.patch`. It exits with 1 and prints `UPGRADE <patch> <reason>` lines when the series has any; then stop for this ticket and warn the user. Run it again on the final series in step 7, in case a commit folded in from the later tag or a prerequisite ticket brought an upgrade in.
 
 #### Failed Auto Fix
 
@@ -166,11 +168,11 @@ It prints `OK`, or `NEEDED` with the reasons: `tools/sdk` was never set up, ther
 
 ```bash
 "$SKILL_DIR/scripts/setup_build.sh"     # before ant: build.${USER}.properties with baseline.jar.report.level=off
-JAVA_HOME=<jdk> PATH=<jdk>/bin:$PATH ant setup-sdk compile install-portal-snapshots
+JAVA_HOME=<jdk> PATH=<jdk>/bin:$PATH ant clean setup-sdk compile install-portal-snapshots
 "$SKILL_DIR/scripts/setup_build.sh"     # after ant: it regenerated .gradle/gradle.properties
 ```
 
-then run `portal_snapshots.sh` again; it should say `OK`. If the series later changes the core again (a fix in step 5), repeat. When `ant setup-profile-dxp` is needed too, run it before these targets.
+Always start with `ant clean`: the worktree's `classes` folders keep what an earlier build compiled, often for another branch and another Java version, and javac then stops on them (`class file has wrong version 61.0, should be 52.0` after a 2025 quarterly build, when the target is a 7.4.13 update). Then run `portal_snapshots.sh` again; it should say `OK`. If the series later changes the core again (a fix in step 5), repeat. When `ant setup-profile-dxp` is needed too, run it before these targets.
 
 #### Deploy
 
@@ -313,14 +315,15 @@ When it exits with 1, there is no JDK of that version on the machine. Never buil
 
 ## Scripts
 
-- `scripts/deploy_tasks.sh <base> [<head>]`: prints the `:apps:<module_path>:deploy` tasks for every non-test module touched in the range, for `blade gw`.
+- `scripts/deploy_tasks.sh <base> [<head>]`: prints the `:apps:<module_path>:deploy` tasks (`:dxp:apps:` under `modules/dxp/apps/`), for `blade gw`, for every module the range changes anything in under `src/` (Java, resources, JSPs, `src/js`, `src/css`, ...; `src/test` and `src/testIntegration` excepted), or in its `service.xml`, `bnd.bnd`, `build.gradle` or `package.json`.
 - `scripts/setup_build.sh [<repo root>]`: sets `baseline.jar.report.level=off` and `jsp.precompile=off` in `build.${USER}.properties`, and `baseline.jar.report.level=off` and `compile.jsp.include=false` in the current `.gradle/gradle.properties`. It also removes the `systemProp.repository.private.*` entries from `build-common.xml` (marked `skip-worktree`) and from `.gradle/gradle.properties`.
 - `scripts/java_home.sh [<repo root>]`: prints `REQUIRED <major> <file>` from `ant.build.javac.source` and `JAVA_HOME <path>` for a matching JDK on the machine; exits with 1 when there is none. With `--install <major> [<folder>]`, downloads the latest Zulu JDK of that version from Azul into the folder (default `~/.jdks`; SHA-256 checked) and prints its `JAVA_HOME`.
-- `scripts/portal_snapshots.sh [<head>]`: prints `OK`, or `NEEDED` with reasons, for whether `ant setup-sdk compile install-portal-snapshots` must run before Gradle builds: no `tools/sdk` jars, no `portal-kernel` snapshot for this version, or snapshots built from a commit whose portal core differs from `<head>`.
+- `scripts/portal_snapshots.sh [<head>]`: prints `OK`, or `NEEDED` with reasons, for whether `ant clean setup-sdk compile install-portal-snapshots` must run before Gradle builds: no `tools/sdk` jars, no `portal-kernel` snapshot for this version, or snapshots built from a commit whose portal core differs from `<head>`.
 - `scripts/patcher_fix.py <TICKET>[,<TICKET>...] [<project version>]`: lists a ticket's fixes on patcher.liferay.com with each Rebase fix's source, and prints `SOURCE fix-pack-fix-<id> <base tag> <conflict fix id>` for the Rebase Conflict fix on that version (after `SOURCE_URL`, `SOURCE_COMPARE` and `CONFLICT_URL` links to check by hand), `AUTO_FIX <tickets> <version> <auto fix id>` (after `AUTO_FIX_URL`) for a Failed or Conflict Auto Fix when there is no Rebase Conflict, or `NO_CONFLICT ...` when there is neither. With `--submit [--dry-run] <conflict fix id> <branch> <git remote url>`, updates the conflict fix's Committish and Git Remote URL as its edit form does (`--dry-run` only prints the form). With `--wait <conflict fix id> [<interval> [<timeout>]]`, polls that fix until it is Complete (exit 0) or ends in Conflict, Failed or Rebase Conflict, or times out (exit 1). Exits with 2 when the user must sign in to patcher.liferay.com in Firefox.
 - `scripts/jira_links.py <TICKET>`: prints the Jira issues linked to a ticket (`LINK ...`) and `CODE_TICKETS <key>,...` for the linked engineering tickets, reading liferay.atlassian.net with the Firefox session; `NO_CODE_TICKETS` (exit 1) when there are none, exit 2 when the user must sign in to Jira in Firefox.
 - `scripts/firefox_cookies.py`: reads a site's cookies from Firefox's `cookies.sqlite` and session store without writing to the profile (copied from `okr-cloud-health-index`); used by `patcher_fix.py` and `jira_links.py`.
 - `scripts/start_branch.sh <TICKET> <release tag>`: creates (or switches to) the branch `<TICKET>-<release tag>` at that tag, fetching the tag from `upstream` if needed, and prints `BRANCH <branch> <tag> <tag commit>`. Never moves an existing branch. Exits with 2 on tracked changes and 3 when the existing branch does not contain the tag.
 - `scripts/fork_remote.sh`: prints `<remote> <push url>` for the remote that is the user's fork of liferay-portal-ee (not `liferay/`); exits with 1 when there is none or more than one.
 - `scripts/ticket_commits.sh <TICKET>[,<TICKET>...] <base tag> [<output dir>]`: for a failed Auto Fix, lists the ticket's commits that the base tag lacks on `upstream/release-<YYYY.qN>` (when that branch exists) and otherwise on `upstream/master`, fetching both, and with an output dir writes them as a numbered series. Prints `SERIES <ref> <count>`, or `NO_COMMITS` (exit 1).
+- `scripts/upgrade_check.sh <patch>...`: prints `UPGRADE <patch> <reason>` for every upgrade step, registrator, `UpgradeProcess`, `verify` class, `service.xml`, SQL or schema-version change in the series (test files ignored) and exits with 1; `NO_UPGRADES` (exit 0) when there is none (Hard Rule 8).
 - `scripts/verify_patches.sh <base> <expected-tree|-> <patch>...`: applies the series with plain `git am` on a throwaway branch, optionally compares the tree, and restores the current branch.

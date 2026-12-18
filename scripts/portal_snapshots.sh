@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Say whether `ant setup-sdk compile install-portal-snapshots` must run
+# Say whether `ant clean setup-sdk compile install-portal-snapshots` must run
 # before `blade gw deploy`. Modules compile against the portal core jars
 # (portal-kernel, portal-impl, util-*, ...) that install-portal-snapshots
 # puts in the build's local Maven repository, and against the portal tools
