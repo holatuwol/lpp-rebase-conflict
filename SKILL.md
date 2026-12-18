@@ -86,6 +86,10 @@ A fix of type Patch (someone's own branch: Committish on a Git Remote URL, often
 2. Check the series against the Hard Rules before anything else; a failed fix usually breaks one of them, and fixing that is the resolution. Look for a `bnd.bnd` or `packageinfo` change (Hard Rule 2; most often a new `modules/third-party/<name>/bnd.bnd` for a patched third-party bundle, which a hotfix cannot build), test files (Hard Rule 3), an upgrade process (Hard Rule 8: stop and warn), removed public API (Hard Rule 1), and generated code from another code line (step 4). Say in the report which one made the fix fail, as far as the branch shows it.
 3. Tell the user the source, with the `FAILED_FIX_URL` link and the branch, then go on with step 2. The `<base>` is the release tag `<version>`, and the series' commits keep their authors. Compare with the later release tag as usual (step 3). In step 9, the fix to update is the failed fix itself: its Committish and Git Remote URL move from the colleague's branch to the user's fork.
 
+#### No Fix
+
+When `patcher_fix.py` prints `NO_FIX <tickets> <version>`, patcher has no fix of those tickets on that version at all: nothing failed, there is simply nothing to update. Offer the user to build one: find the code tickets with `jira_links.py` and the series with `ticket_commits.sh`, exactly as for a failed Auto Fix (points 1 and 2 there; check the quarterly release branches too, see step 3), resolve it like any series, and in step 9 add a new fix instead of updating one. Ask before starting (AskUserQuestion), naming the tickets and version; go on without asking when the user already asked for the fix to be added.
+
 ### 2. Apply on a temporary branch with 3-way merges
 
 ```bash
@@ -258,9 +262,16 @@ If it finds none or several, show its message and ask which remote to use. Then 
 python3 -I "$SKILL_DIR/scripts/patcher_fix.py" --submit --dry-run <conflict fix id> <TICKET>-<version> <push url>
 ```
 
-Ask the user with AskUserQuestion, naming the branch, the remote and its URL, and the conflict fix id, with these options:
+When there is no fix to update (`NO_FIX`), or as the alternative to updating one, show what adding a fix would post instead:
 
-- **Push and update patcher**: push the branch to the fork, then update the conflict fix on patcher.liferay.com with that branch and watch until patcher finishes;
+```bash
+python3 -I "$SKILL_DIR/scripts/patcher_fix.py" --add --dry-run <TICKET>[,<TICKET>...] <version> <TICKET>-<version> <push url>
+```
+
+Ask the user with AskUserQuestion, naming the branch, the remote and its URL, and the conflict fix id (if any), with these options:
+
+- **Push and update patcher** (only when there is a failed or conflict fix): push the branch to the fork, then update that fix on patcher.liferay.com with the branch and watch until patcher finishes;
+- **Push and add a fix**: push the branch, then add a new fix of the tickets on that version, built from the branch, and watch it. Offer it always: it is the only patcher option for `NO_FIX`, and beside a failed fix it leaves that fix (and its history) as it is. List it first when there is no fix to update;
 - **Push only**;
 - **Neither**: stop; tell the user the commands below so they can run them later.
 
@@ -272,6 +283,15 @@ To update patcher, submit the edit form, then watch the fix:
 python3 -I "$SKILL_DIR/scripts/patcher_fix.py" --submit <conflict fix id> <TICKET>-<version> <push url>
 python3 -I "$SKILL_DIR/scripts/patcher_fix.py" --wait <conflict fix id>        # run in the background
 ```
+
+To add a fix instead, post the "Add Fix" form (`fixes/create`), then watch the new fix by the id it prints:
+
+```bash
+python3 -I "$SKILL_DIR/scripts/patcher_fix.py" --add <TICKET>[,<TICKET>...] <version> <TICKET>-<version> <push url>     # prints ADDED fix <id> ...
+python3 -I "$SKILL_DIR/scripts/patcher_fix.py" --wait <new fix id>        # run in the background
+```
+
+`--add` looks the product and project version up by the version's name, sets the fix name to the tickets, Committish to the branch and Git Remote URL to the fork, and turns Auto Fix off. It refuses when a fix of those tickets on that version is Complete or still in progress. Add once: if it fails, show the error and ask; never add again on your own, since every post makes a new fix.
 
 For a failed Auto Fix, the conflict fix id is the Auto Fix's id (from `AUTO_FIX`); for a failed fix, the failed fix's id (from `FAILED_FIX`). `--submit` posts what the form's Update button posts: it keeps the form's own values, sets Committish to the branch and Git Remote URL to the fork, and turns Auto Fix off. It refuses a fix that is neither in Rebase Conflict nor a Failed or Conflict Auto Fix or Patch, and a form that lacks the fields it expects; then tell the user to update the fix in the browser instead. Submit once: if it fails, show the error and ask; never resubmit on your own.
 
@@ -289,6 +309,7 @@ python3 -I "$SKILL_DIR/scripts/patcher_fix.py" <TICKET>[,<TICKET>...] <project v
 
 It lists every fix whose content is exactly those tickets, with each Rebase fix's source, and ends with `SOURCE fix-pack-fix-<id> <base tag> <conflict fix id>` when exactly one Rebase Conflict fix on that version matches.
 
+- `NO_FIX <tickets> <version>`: patcher has no fix of those tickets on that version. Follow "No Fix" in step 1: offer to build the fix and add it in step 9.
 - `NO_CONFLICT ...`: no fix for those tickets on that version has status Rebase Conflict. Tell the user there is no rebase conflict for the ticket on that version, quoting the line (it names the fix already Complete there, if any, and its git hash), and stop: do not pick another fix to rebase, fetch tags, or create branches. Go on only if the user then asks for something else, such as redoing the fix from a `fix-pack-fix-<id>` they name.
 - `AUTO_FIX <tickets> <version> <auto fix id>`: there is no Rebase Conflict, but an Auto Fix on that version failed. Follow "Failed Auto Fix" in step 1, and name the Auto Fix with its `AUTO_FIX_URL` link.
 - `FAILED_FIX <tickets> <version> <fix id>`: there is no Rebase Conflict and no failed Auto Fix, but a fix of another type (usually Patch, built from someone's branch) on that version failed. Follow "Failed Fix" in step 1, and name the fix with its `FAILED_FIX_URL` link.
@@ -300,7 +321,7 @@ The script reads patcher.liferay.com's session cookies from Firefox (Windows Fir
 2. Ask the user (AskUserQuestion) to sign in to patcher.liferay.com in Firefox and to wait about 15 seconds after signing in, so Firefox writes its session to disk, then to confirm. Do not ask for their password or cookies.
 3. Run the script again. If it still exits with 2, say so and ask again; do not loop on your own.
 
-Only read from patcher.liferay.com, except for step 9, which submits the conflict fix's edit form once the user agrees to it. Never create, rebase or comment on a fix or build there. Name the conflict fix id and the source fix (id, project version, type) in the report, with the `SOURCE_URL`, `SOURCE_COMPARE` and `CONFLICT_URL` links.
+Only read from patcher.liferay.com, except for step 9, which submits the conflict fix's edit form, or adds one new fix through the "Add Fix" form (`--add`), once the user agrees to it. Never rebase or comment on a fix or build there, and never add a fix the user did not agree to. Name the conflict fix id (or the added fix id) and the source fix (id, project version, type) in the report, with the `SOURCE_URL`, `SOURCE_COMPARE` and `CONFLICT_URL` links.
 
 ## Picking the JDK
 
@@ -334,7 +355,7 @@ When it exits with 1, there is no JDK of that version on the machine. Never buil
 - `scripts/setup_build.sh [<repo root>]`: sets `baseline.jar.report.level=off` and `jsp.precompile=off` in `build.${USER}.properties`, and `baseline.jar.report.level=off` and `compile.jsp.include=false` in the current `.gradle/gradle.properties`. It also removes the `systemProp.repository.private.*` entries from `build-common.xml` (marked `skip-worktree`) and from `.gradle/gradle.properties`.
 - `scripts/java_home.sh [<repo root>]`: prints `REQUIRED <major> <file>` from `ant.build.javac.source` and `JAVA_HOME <path>` for a matching JDK on the machine; exits with 1 when there is none. With `--install <major> [<folder>]`, downloads the latest Zulu JDK of that version from Azul into the folder (default `~/.jdks`; SHA-256 checked) and prints its `JAVA_HOME`.
 - `scripts/portal_snapshots.sh [<head>]`: prints `OK`, or `NEEDED` with reasons, for whether `ant clean setup-sdk compile install-portal-snapshots` must run before Gradle builds: no `tools/sdk` jars, no `portal-kernel` snapshot for this version, or snapshots built from a commit whose portal core differs from `<head>`.
-- `scripts/patcher_fix.py <TICKET>[,<TICKET>...] [<project version>]`: lists a ticket's fixes on patcher.liferay.com with each Rebase fix's source, and prints `SOURCE fix-pack-fix-<id> <base tag> <conflict fix id>` for the Rebase Conflict fix on that version (after `SOURCE_URL`, `SOURCE_COMPARE` and `CONFLICT_URL` links to check by hand), `AUTO_FIX <tickets> <version> <auto fix id>` (after `AUTO_FIX_URL`) for a Failed or Conflict Auto Fix when there is no Rebase Conflict, `FAILED_FIX <tickets> <version> <fix id>` (after `FAILED_FIX_URL` and `FAILED_FIX_SOURCE <git remote url> <committish>`) for a Failed or Conflict fix of another type when there is neither, or `NO_CONFLICT ...` when there is none of these. With `--submit [--dry-run] <conflict fix id> <branch> <git remote url>`, updates the conflict fix's Committish and Git Remote URL as its edit form does (`--dry-run` only prints the form). With `--wait <conflict fix id> [<interval> [<timeout>]]`, polls that fix until it is Complete (exit 0) or ends in Conflict, Failed or Rebase Conflict, or times out (exit 1). Exits with 2 when the user must sign in to patcher.liferay.com in Firefox.
+- `scripts/patcher_fix.py <TICKET>[,<TICKET>...] [<project version>]`: lists a ticket's fixes on patcher.liferay.com with each Rebase fix's source, and prints `SOURCE fix-pack-fix-<id> <base tag> <conflict fix id>` for the Rebase Conflict fix on that version (after `SOURCE_URL`, `SOURCE_COMPARE` and `CONFLICT_URL` links to check by hand), `AUTO_FIX <tickets> <version> <auto fix id>` (after `AUTO_FIX_URL`) for a Failed or Conflict Auto Fix when there is no Rebase Conflict, `FAILED_FIX <tickets> <version> <fix id>` (after `FAILED_FIX_URL` and `FAILED_FIX_SOURCE <git remote url> <committish>`) for a Failed or Conflict fix of another type when there is neither, or `NO_CONFLICT ...` when there is none of these. With `--submit [--dry-run] <conflict fix id> <branch> <git remote url>`, updates the conflict fix's Committish and Git Remote URL as its edit form does (`--dry-run` only prints the form). With `--add [--dry-run] <TICKET>[,...] <version> <branch> <git remote url>`, adds a new fix as the "Add Fix" form does and prints `ADDED fix <id>`; `NO_FIX <tickets> <version>` is printed when the version has no fix of those tickets. With `--wait <conflict fix id> [<interval> [<timeout>]]`, polls that fix until it is Complete (exit 0) or ends in Conflict, Failed or Rebase Conflict, or times out (exit 1). Exits with 2 when the user must sign in to patcher.liferay.com in Firefox.
 - `scripts/jira_links.py <TICKET>`: prints the Jira issues linked to a ticket (`LINK ...`), `CODE_TICKETS <key>,...` for the linked engineering tickets, and `BPR_TICKETS <code ticket> <key>,...` for the tickets named by the code ticket's BPR backport requests (the fallback when the code ticket has no commits), reading liferay.atlassian.net with the Firefox session; `NO_CODE_TICKETS` (exit 1) when there are none, exit 2 when the user must sign in to Jira in Firefox.
 - `scripts/firefox_cookies.py`: reads a site's cookies from Firefox's `cookies.sqlite` and session store without writing to the profile (copied from `okr-cloud-health-index`); used by `patcher_fix.py` and `jira_links.py`.
 - `scripts/start_branch.sh <TICKET> <release tag>`: creates (or switches to) the branch `<TICKET>-<release tag>` at that tag, fetching the tag from `upstream` if needed, and prints `BRANCH <branch> <tag> <tag commit>`. Never moves an existing branch. Exits with 2 on tracked changes and 3 when the existing branch does not contain the tag.

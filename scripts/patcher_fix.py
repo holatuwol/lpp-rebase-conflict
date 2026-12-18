@@ -3,6 +3,7 @@
 
 Usage: patcher_fix.py <TICKET>[,<TICKET>...] [<project version>]
        patcher_fix.py --submit [--dry-run] <conflict fix id> <branch> <git remote url>
+       patcher_fix.py --add [--dry-run] <TICKET>[,<TICKET>...] <project version> <branch> <git remote url>
        patcher_fix.py --wait <conflict fix id> [<interval seconds> [<timeout seconds>]]
 
 Lists the fixes whose content is exactly the given tickets. For each Rebase fix (type Rebase, which is what Patcher
@@ -23,6 +24,8 @@ or, when there is neither but a fix of another type (usually Patch: someone's ow
 Git Remote URL) on that project version ended in Failed or Conflict, preceded by FAILED_FIX_URL (that fix on
 patcher.liferay.com) and FAILED_FIX_SOURCE <git remote url> <committish> (the branch patcher failed to build):
   FAILED_FIX <tickets> <project version> <failed fix id>
+or, when no fix of those tickets exists on that project version at all (nothing to update: add one with --add):
+  NO_FIX <tickets> <project version>
 or, when none of these (on that project version):
   NO_CONFLICT there is no rebase conflict for <tickets> [on <version>][: fix <id> (...) is already Complete on <version>]
 
@@ -31,6 +34,14 @@ form, keeps every value it has (product, project version, fix name, workaround),
 Remote URL to the fork, turns Auto Fix off, and posts it. --dry-run prints the form instead of posting it. Refuses
 (exit 1) when the fix is neither in status Rebase Conflict nor a Failed or Conflict Auto Fix or Patch, or when the form
 does not have the fields it expects.
+
+With --add, creates a new fix the way the "Add Fix" form (fixes/create) does, for when no fix of those tickets exists
+on that project version to update, or as a fresh fix beside a failed one: fix name the tickets, product and project
+version looked up by the project version's name, Committish the branch, Git Remote URL the fork, Auto Fix off. Refuses
+(exit 1) when a fix with exactly those tickets on that project version is Complete or still in progress (only Failed,
+Conflict and Rebase Conflict fixes may sit beside the new one), when the project version is unknown, or when the form
+does not have the fields it expects. Prints ADDED fix <id> when it can find the new fix.
+--dry-run prints the form instead of posting it.
 
 With --wait, polls the conflict fix (it keeps its fix id when it is updated; its type becomes Patch) every interval
 (default 60 s) until patcher finishes with it: exit 0 when it is Complete, 1 when it ends in Conflict, Failed or
@@ -160,7 +171,10 @@ def jenkins_status_url(jenkins_results):
 def edit_form_fields(cookies, fix_id):
 	"""The fields the fix's edit form posts, with their current values, and the form's action URL."""
 
-	text = get_html(cookies, f'/group/guest/patching/-/osb_patcher/fixes/{fix_id}/edit')
+	return form_fields(get_html(cookies, f'/group/guest/patching/-/osb_patcher/fixes/{fix_id}/edit'))
+
+def form_fields(text):
+	"""The fields the page's fix form posts, with their current values, and the form's action URL."""
 
 	m = re.search(r'<form\b[^>]*\bid="' + NS + r'fm"[^>]*>(.*?)</form>', text, re.S)
 
@@ -244,6 +258,90 @@ def submit_fix(fix_id, committish, git_remote_url, dry_run):
 	print(f'patcher.liferay.com did not accept the update ({r.status_code}): {"; ".join(errors) or "no error message"}', file=sys.stderr)
 	sys.exit(1)
 
+def project_versions(text):
+	"""{project version name: (product version id, project version id)} from the data the create form embeds."""
+
+	versions = {}
+
+	for attributes in re.findall(r'modelAttributes:\{([^{}]*)\}', text):
+		name = re.search(r'\bname:"([^"]*)"', attributes)
+		project_id = re.search(r'\bpatcherProjectVersionId:(\d+)', attributes)
+		product_id = re.search(r'\bpatcherProductVersionId:(\d+)', attributes)
+
+		if name and project_id and product_id:
+			versions[name.group(1)] = (product_id.group(1), project_id.group(1))
+
+	return versions
+
+def add_fix(tickets, project_version, committish, git_remote_url, dry_run):
+	cookies, auth_token = get_session()
+
+	existing = [
+		fix for fix in search_fixes(cookies, tickets)
+		if ticket_set(fix['content']) == set(tickets) and fix['projectVersion'] == project_version and fix['type'] != 'Excluded' and
+			fix['status'] not in FIX_FAILED + ('Rebase Conflict',)]
+
+	if existing:
+		for fix in existing:
+			print(describe(fix))
+
+		print(f"a fix of {','.join(tickets)} on {project_version} is already Complete or in progress; not adding another", file=sys.stderr)
+		sys.exit(1)
+
+	text = get_html(cookies, '/group/guest/patching/-/osb_patcher/fixes/create', {NS + 'patcherProductVersionId': '0'})
+	versions = project_versions(text)
+
+	if project_version not in versions:
+		print(f'patcher.liferay.com has no project version named {project_version}', file=sys.stderr)
+		sys.exit(1)
+
+	product_id, project_id = versions[project_version]
+	action, fields = form_fields(text)
+	expected = ['patcherProductVersionId', 'patcherProjectVersionId', 'patcherFixName', 'committish', 'gitRemoteURL']
+	missing = [name for name in expected if NS + name not in (fields or {})]
+
+	if action is None or missing:
+		print(f'the create form has changed (missing {missing or "the form"}); add the fix in the browser instead', file=sys.stderr)
+		sys.exit(1)
+
+	fields[NS + 'patcherFixName'] = ','.join(tickets)
+	fields[NS + 'patcherProductVersionId'] = product_id
+	fields[NS + 'patcherProjectVersionId'] = project_id
+	fields[NS + 'committish'] = committish
+	fields[NS + 'gitRemoteURL'] = git_remote_url
+	fields[NS + 'autoFix'] = 'false'
+	fields.pop(NS + 'autoFixCheckbox', None)
+
+	if dry_run:
+		print(f'POST {action}')
+
+		for name, value in fields.items():
+			print(f'  {name[len(NS):] if name.startswith(NS) else name} = {value}')
+
+		return
+
+	r = requests.post(action, cookies=cookies, params={'p_auth': auth_token}, data=fields, allow_redirects=False)
+
+	if r.status_code not in (301, 302, 303):
+		errors = [cell_text(e) for e in re.findall(r'<div class="alert alert-error"[^>]*>(.*?)</div>', r.text, re.S)]
+		print(f'patcher.liferay.com did not accept the new fix ({r.status_code}): {"; ".join(errors) or "no error message"}', file=sys.stderr)
+		sys.exit(1)
+
+	location = r.headers.get('location', '')
+
+	if 'login' in location or 'authorize' in location:
+		login_required('patcher.liferay.com asked to sign in again')
+
+	added = [
+		fix for fix in search_fixes(cookies, tickets)
+		if ticket_set(fix['content']) == set(tickets) and fix['projectVersion'] == project_version]
+
+	if added:
+		fix = max(added, key=lambda fix: int(fix['id']))
+		print(f"ADDED fix {fix['id']} ({fix_url(fix['id'])}): {','.join(tickets)} on {project_version}, Committish {committish}, Git Remote URL {git_remote_url}")
+	else:
+		print(f"ADDED a fix of {','.join(tickets)} on {project_version}, but the search does not list it yet; look for it on patcher.liferay.com")
+
 def is_conflict(fix):
 	return fix['status'] == 'Rebase Conflict' or (fix['type'] in ('Auto Fix', 'Patch') and fix['status'] in FIX_FAILED)
 
@@ -314,6 +412,18 @@ def main():
 		submit_fix(*args, dry_run)
 		return
 
+	if sys.argv[1] == '--add':
+		args = sys.argv[2:]
+		dry_run = '--dry-run' in args
+		args = [arg for arg in args if arg != '--dry-run']
+
+		if len(args) != 4:
+			print(__doc__, file=sys.stderr)
+			sys.exit(1)
+
+		add_fix(sorted(ticket_set(args[0].upper())), *args[1:], dry_run)
+		return
+
 	if sys.argv[1] == '--wait':
 		if len(sys.argv) < 3:
 			print(__doc__, file=sys.stderr)
@@ -333,6 +443,7 @@ def main():
 
 	if not fixes:
 		print(f'no fix on patcher.liferay.com has exactly {",".join(tickets)}')
+		print(f'NO_FIX {",".join(tickets)} {project_version or "-"}')
 		sys.exit(1)
 
 	answers = []
@@ -396,6 +507,8 @@ def main():
 
 		for fix in failed_fixes:
 			print(f"    {fix['type'].lower()} fix {fix['id']} ({fix_url(fix['id'])}) on {fix['projectVersion']}: {fix['status']}")
+	elif not answers and project_version and not any(fix['projectVersion'] == project_version for fix in fixes):
+		print(f"NO_FIX {','.join(tickets)} {project_version}")
 	elif not answers:
 		where = f' on {project_version}' if project_version else ''
 		complete = [fix for fix in fixes if fix['status'] == 'Complete' and (project_version is None or fix['projectVersion'] == project_version)]
